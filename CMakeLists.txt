@@ -15,6 +15,7 @@ add_library(deos_core STATIC
     src/deos_fault.c
     src/deos_subscription.c
     src/deos_cal.c
+    src/deos_storage.c
     ${DEOS_PROTOCOL_DIR}/src/deos_codec.c
     ${DEOS_PROTOCOL_DIR}/src/deos_frame.c
     ${DEOS_PROTOCOL_DIR}/src/deos_registry.c
