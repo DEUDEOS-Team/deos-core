@@ -96,6 +96,14 @@ void deos_fault_handle_clear_faults(const deos_message_t *msg);
 int deos_cal_init(void);
 
 /*
+ * State Machine Manager (deos_state.c)
+ */
+int deos_state_init(void);
+void deos_state_handle_get_state(const deos_message_t *msg);
+void deos_state_handle_set_state(const deos_message_t *msg);
+void deos_state_on_critical_fault(deos_node_id_t local_node, uint16_t fault_id);
+
+/*
  * Core Internal Access
  */
 const struct deos_config *deos_get_config(void);

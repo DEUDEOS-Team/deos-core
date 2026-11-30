@@ -33,6 +33,7 @@ int deos_fault_latch_for_node(deos_node_id_t local_node, uint16_t fault_id);
 int deos_fault_clear_for_node(deos_node_id_t local_node, uint16_t fault_id);
 int deos_fault_clear_all_for_node(deos_node_id_t local_node);
 bool deos_fault_is_active_for_node(deos_node_id_t local_node, uint16_t fault_id);
+bool deos_fault_has_active_critical_for_node(deos_node_id_t local_node);
 
 /*
  * Primary local node convenience wrappers
@@ -43,6 +44,7 @@ int deos_fault_latch(uint16_t fault_id);
 int deos_fault_clear(uint16_t fault_id);
 int deos_fault_clear_all(void);
 bool deos_fault_is_active(uint16_t fault_id);
+bool deos_fault_has_active_critical(void);
 
 #ifdef __cplusplus
 }

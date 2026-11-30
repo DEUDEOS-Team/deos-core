@@ -171,7 +171,20 @@ void deos_dispatch_local(const deos_message_t *msg)
         } else if (msg->command == DEOS_CMD_SYSTEM_GET_NODE_INFO) {
             deos_handle_get_node_info(msg);
             return;
+        } else if (msg->command == DEOS_CMD_SYSTEM_GET_STATE) {
+            deos_state_handle_get_state(msg);
+            return;
+        } else if (msg->command == DEOS_CMD_SYSTEM_SET_STATE) {
+            deos_state_handle_set_state(msg);
+            return;
         }
+    }
+
+    if (msg->service == DEOS_SERVICE_SYSTEM &&
+        msg->message_class == DEOS_CLASS_COMMAND &&
+        msg->command == DEOS_CMD_SYSTEM_SET_STATE) {
+        deos_state_handle_set_state(msg);
+        return;
     }
 
     /* Common Diagnostic Behaviour */

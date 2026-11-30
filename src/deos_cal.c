@@ -1,5 +1,6 @@
 #include <deos/deos_cal.h>
 #include <deos/deos_fault.h>
+#include <deos/deos_state.h>
 #include "deos_internal.h"
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
@@ -121,14 +122,17 @@ static int handle_cal_start(const deos_message_t *msg, void *user_data)
     routine_ctx = nc->routines[slot_idx].ctx;
     k_mutex_unlock(&cal_lock);
 
-    /* Enforce global DEOS_STATE_CALIBRATING precondition if state provider is set */
-    if (state_fn != NULL && state_fn(state_ctx) != DEOS_STATE_CALIBRATING) {
-        LOG_WRN("CAL_START rejected on %s: node not in CALIBRATING state",
-                deos_node_name(local_node));
-        deos_fault_raise_for_node(local_node, DEOS_FAULT_CAL_PRECONDITION_FAILED,
-                                  DEOS_FAULT_SEVERITY_WARNING);
-        deos_send_response(msg, DEOS_RESULT_NOT_ALLOWED, NULL, 0);
-        return 0;
+    /* Enforce global DEOS_STATE_CALIBRATING precondition (skip for MAIN ALL_AUTO orchestrator) */
+    if (req.routine_id != DEOS_CAL_ROUTINE_ALL_AUTO) {
+        deos_state_t cur_state = (state_fn != NULL) ? state_fn(state_ctx) : deos_state_get_for_node(local_node);
+        if (cur_state != DEOS_STATE_CALIBRATING) {
+            LOG_WRN("CAL_START rejected on %s: node not in CALIBRATING state (cur=%s)",
+                    deos_node_name(local_node), deos_state_name(cur_state));
+            deos_fault_raise_for_node(local_node, DEOS_FAULT_CAL_PRECONDITION_FAILED,
+                                      DEOS_FAULT_SEVERITY_WARNING);
+            deos_send_response(msg, DEOS_RESULT_NOT_ALLOWED, NULL, 0);
+            return 0;
+        }
     }
 
     uint16_t fault_id = 0;

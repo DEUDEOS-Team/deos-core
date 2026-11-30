@@ -185,6 +185,11 @@ int deos_fault_raise_for_node(deos_node_id_t local_node, uint16_t fault_id, deos
                 deos_node_name(local_node), local_node, deos_fault_name(fault_id), fault_id,
                 deos_fault_severity_name(severity));
     }
+
+    /* Deadlock guard: trigger state transition & emergency broadcast ONLY after unlocking */
+    if (severity == DEOS_FAULT_SEVERITY_CRITICAL) {
+        deos_state_on_critical_fault(local_node, fault_id);
+    }
     return 0;
 }
 
@@ -304,6 +309,30 @@ bool deos_fault_is_active_for_node(deos_node_id_t local_node, uint16_t fault_id)
     return active;
 }
 
+bool deos_fault_has_active_critical_for_node(deos_node_id_t local_node)
+{
+    struct deos_fault_context *ctx = get_fault_context(local_node);
+    if (!ctx) {
+        return false;
+    }
+
+    bool has_critical = false;
+    k_mutex_lock(&ctx->mutex, K_FOREVER);
+
+    for (int i = 0; i < DEOS_MAX_FAULT_RECORDS; i++) {
+        if (ctx->fault_table[i].fault_id != DEOS_FAULT_ID_END_OF_LIST &&
+            ctx->fault_table[i].severity == DEOS_FAULT_SEVERITY_CRITICAL &&
+            (ctx->fault_table[i].state == DEOS_FAULT_STATE_ACTIVE ||
+             ctx->fault_table[i].state == DEOS_FAULT_STATE_LATCHED)) {
+            has_critical = true;
+            break;
+        }
+    }
+
+    k_mutex_unlock(&ctx->mutex);
+    return has_critical;
+}
+
 /* 
  * Primary node wrappers 
  */
@@ -347,6 +376,13 @@ bool deos_fault_is_active(uint16_t fault_id)
     const struct deos_config *config = deos_get_config();
     if (!config) return false;
     return deos_fault_is_active_for_node(config->node_id, fault_id);
+}
+
+bool deos_fault_has_active_critical(void)
+{
+    const struct deos_config *config = deos_get_config();
+    if (!config) return false;
+    return deos_fault_has_active_critical_for_node(config->node_id);
 }
 
 /*
