@@ -66,6 +66,12 @@ int deos_init(const struct deos_config *config)
         return ret;
     }
 
+    ret = deos_cal_init();
+    if (ret != 0) {
+        LOG_ERR("Failed to init calibration engine");
+        return ret;
+    }
+
     is_initialized = true;
     LOG_INF("DEOS Core initialized (Node ID: 0x%02X)", core_config.node_id);
 
