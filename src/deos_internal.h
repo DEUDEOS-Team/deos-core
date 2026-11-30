@@ -27,6 +27,12 @@ extern "C" {
 #define DEOS_MAX_SUBSCRIPTIONS 8
 #endif
 
+#ifdef CONFIG_DEOS_MAX_CAL_ROUTINES
+#define DEOS_MAX_CAL_ROUTINES CONFIG_DEOS_MAX_CAL_ROUTINES
+#else
+#define DEOS_MAX_CAL_ROUTINES 8
+#endif
+
 /*
  * Endian Helpers (Provided by deos_protocol)
  */
@@ -83,6 +89,11 @@ deos_transport_tx_fn_t deos_router_get_transport(deos_transport_t transport);
 int deos_fault_init(void);
 void deos_fault_handle_get_faults(const deos_message_t *msg);
 void deos_fault_handle_clear_faults(const deos_message_t *msg);
+
+/*
+ * Calibration Engine (deos_cal.c)
+ */
+int deos_cal_init(void);
 
 /*
  * Core Internal Access
