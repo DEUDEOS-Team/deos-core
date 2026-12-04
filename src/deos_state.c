@@ -204,9 +204,22 @@ bool deos_state_is_source_allowed(deos_node_id_t local_node,
         return true;
     }
 
-    /* Fail-safe emergency exception: any valid node may force SAFE or FAULT */
-    if (requested_state == DEOS_STATE_SAFE || requested_state == DEOS_STATE_FAULT) {
+    /* Fail-safe emergency exception: any valid node may force FAULT */
+    if (requested_state == DEOS_STATE_FAULT) {
         return true;
+    }
+
+    /*
+     * SAFE is strictly operator / physical E-STOP controlled:
+     * only operator nodes (GROUND_CONTROL, TEXTUAL, DIAG_TOOL) and MAIN_STM32
+     * may command DEOS_STATE_SAFE. Autonomy (ROS_BRIDGE) and vehicle ECUs may
+     * only escalate to DEOS_STATE_FAULT.
+     */
+    if (requested_state == DEOS_STATE_SAFE) {
+        return (source_node == DEOS_NODE_MAIN_STM32 ||
+                source_node == DEOS_NODE_GROUND_CONTROL ||
+                source_node == DEOS_NODE_TEXTUAL ||
+                source_node == DEOS_NODE_DIAG_TOOL);
     }
 
     int idx = deos_get_local_node_index(local_node);

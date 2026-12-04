@@ -74,7 +74,9 @@ int deos_state_set_for_node(deos_node_id_t local_node, deos_state_t new_state);
  *
  * If no sources are added, all valid nodes are accepted. Once at least one source
  * is added, only listed sources may issue normal SET_STATE commands.
- * Entering DEOS_STATE_SAFE or DEOS_STATE_FAULT is always permitted from any valid node.
+ * Entering DEOS_STATE_FAULT is always permitted from any valid node.
+ * Entering DEOS_STATE_SAFE is restricted to operator nodes (GROUND_CONTROL,
+ * TEXTUAL, DIAG_TOOL), MAIN_STM32 (physical E-STOP), or the local node itself.
  */
 int deos_state_allow_source(deos_node_id_t source_node);
 
