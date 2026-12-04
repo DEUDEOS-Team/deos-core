@@ -33,6 +33,7 @@ static void transmit_to_transport(deos_transport_t target,
   if (tx_rc != 0 && msg->priority == DEOS_PRIO_EMERGENCY) {
     LOG_ERR("[ROUTER !! EMERGENCY TX FAILED] src=0x%02X dst=0x%02X trp=%s rc=%d",
             msg->source, msg->destination, deos_transport_name(target), tx_rc);
+    deos_fault_raise(DEOS_FAULT_ROUTER_EMERGENCY_TX_FAILED, DEOS_FAULT_SEVERITY_ERROR);
   }
 }
 
