@@ -52,7 +52,7 @@ int deos_get_local_node_state(deos_node_id_t node_id, deos_state_t *state);
  */
 int deos_dispatch_init(void);
 void deos_dispatch(const deos_message_t *msg, deos_transport_t incoming_transport);
-void deos_dispatch_local(const deos_message_t *msg);
+int deos_dispatch_local(const deos_message_t *msg);
 deos_message_handler_t deos_dispatch_find_handler(
     deos_node_id_t local_node,
     deos_message_class_t message_class,
@@ -100,7 +100,7 @@ int deos_cal_init(void);
  */
 int deos_state_init(void);
 void deos_state_handle_get_state(const deos_message_t *msg);
-void deos_state_handle_set_state(const deos_message_t *msg);
+int deos_state_handle_set_state(const deos_message_t *msg);
 void deos_state_on_critical_fault(deos_node_id_t local_node, uint16_t fault_id);
 
 /*

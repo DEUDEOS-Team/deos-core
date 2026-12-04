@@ -20,7 +20,8 @@ struct deos_state_node_ctx {
 };
 
 static struct deos_state_node_ctx state_ctxs[DEOS_MAX_LOCAL_NODES];
-static struct k_mutex state_lock;
+static struct k_mutex state_lock;      /* Protects allowlist and callback metadata */
+static struct k_mutex transition_lock; /* Serializes state decision, commit, and broadcasts */
 
 static bool is_valid_state(deos_state_t s)
 {
@@ -86,6 +87,7 @@ bool deos_state_is_transition_allowed(deos_state_t from, deos_state_t to)
 int deos_state_init(void)
 {
     k_mutex_init(&state_lock);
+    k_mutex_init(&transition_lock);
     memset(state_ctxs, 0, sizeof(state_ctxs));
     for (int i = 0; i < DEOS_MAX_LOCAL_NODES; i++) {
         atomic_set(&state_ctxs[i].state, (atomic_val_t)DEOS_STATE_INIT);
@@ -278,8 +280,18 @@ static int apply_state_transition(deos_node_id_t local_node,
         return -EPERM;
     }
 
+    /*
+     * Serialize the full read -> validate -> commit -> side-effect/broadcast
+     * path so a stale concurrent transition can never overwrite SAFE/FAULT or
+     * emit an out-of-order state broadcast after an emergency transition.
+     * Note: Zephyr k_mutex is reentrant for the same thread, and state_lock is
+     * always acquired strictly inside transition_lock (never vice-versa).
+     */
+    k_mutex_lock(&transition_lock, K_FOREVER);
+
     deos_state_t cur_state = (deos_state_t)atomic_get(&state_ctxs[idx].state);
     if (cur_state == new_state) {
+        k_mutex_unlock(&transition_lock);
         return 0;
     }
 
@@ -287,6 +299,7 @@ static int apply_state_transition(deos_node_id_t local_node,
         LOG_WRN("State transition rejected on %s: %s -> %s (by %s)",
                 deos_node_name(local_node), deos_state_name(cur_state),
                 deos_state_name(new_state), deos_node_name(requester));
+        k_mutex_unlock(&transition_lock);
         return -EACCES;
     }
 
@@ -296,6 +309,7 @@ static int apply_state_transition(deos_node_id_t local_node,
         deos_fault_has_active_critical_for_node(local_node)) {
         LOG_WRN("%s -> STANDBY rejected on %s: active CRITICAL fault still present",
                 deos_state_name(cur_state), deos_node_name(local_node));
+        k_mutex_unlock(&transition_lock);
         return -EACCES;
     }
 
@@ -316,16 +330,20 @@ static int apply_state_transition(deos_node_id_t local_node,
             LOG_WRN("State %s -> %s rejected by app guard on %s (rc=%d, req=%s)",
                     deos_state_name(cur_state), deos_state_name(new_state),
                     deos_node_name(local_node), vrc, deos_node_name(requester));
+            k_mutex_unlock(&transition_lock);
             return vrc;
         }
     }
 
-    atomic_val_t prev_val = atomic_set(&state_ctxs[idx].state, (atomic_val_t)new_state);
-    deos_state_t prev_state = (deos_state_t)prev_val;
-
-    if (prev_state == new_state) {
-        return 0;
+    /* Atomic compare-and-swap defense-in-depth against unexpected concurrent state writes */
+    if (!atomic_cas(&state_ctxs[idx].state, (atomic_val_t)cur_state, (atomic_val_t)new_state)) {
+        LOG_WRN("State %s -> %s aborted on %s: concurrent state change detected",
+                deos_state_name(cur_state), deos_state_name(new_state),
+                deos_node_name(local_node));
+        k_mutex_unlock(&transition_lock);
+        return -EAGAIN;
     }
+    deos_state_t prev_state = cur_state;
 
     if (out_changed) {
         *out_changed = true;
@@ -346,6 +364,7 @@ static int apply_state_transition(deos_node_id_t local_node,
         change_fn(prev_state, new_state, requester, from_global_broadcast, cb_ctx);
     }
 
+    k_mutex_unlock(&transition_lock);
     return 0;
 }
 
@@ -368,10 +387,14 @@ void deos_state_on_critical_fault(deos_node_id_t local_node, uint16_t fault_id)
     /*
      * E-STOP maps to SAFE; all other CRITICAL hardware/subsystem faults map to FAULT.
      * Spam guard: only emit GLOBAL_BROADCAST when transitioning INTO the emergency state.
+     * Hold transition_lock across both the transition and its emergency broadcast so
+     * normal broadcasts cannot interleave after an emergency transition.
      */
     deos_state_t target = (fault_id == DEOS_FAULT_ESTOP_TRIGGERED)
                               ? DEOS_STATE_SAFE
                               : DEOS_STATE_FAULT;
+
+    k_mutex_lock(&transition_lock, K_FOREVER);
 
     /* If a hosted node raises a critical fault, also escalate the primary node */
     const struct deos_config *cfg = deos_get_config();
@@ -398,6 +421,8 @@ void deos_state_on_critical_fault(deos_node_id_t local_node, uint16_t fault_id)
                     deos_state_name(target), deos_node_name(local_node), send_rc);
         }
     }
+
+    k_mutex_unlock(&transition_lock);
 }
 
 void deos_state_handle_get_state(const deos_message_t *msg)
@@ -419,10 +444,10 @@ void deos_state_handle_get_state(const deos_message_t *msg)
     deos_send_response(msg, DEOS_RESULT_SUCCESS, &st_byte, sizeof(st_byte));
 }
 
-void deos_state_handle_set_state(const deos_message_t *msg)
+int deos_state_handle_set_state(const deos_message_t *msg)
 {
     if (!msg) {
-        return;
+        return -EINVAL;
     }
 
     bool is_broadcast = (msg->destination == DEOS_NODE_GLOBAL_BROADCAST ||
@@ -435,7 +460,7 @@ void deos_state_handle_set_state(const deos_message_t *msg)
         if (!is_broadcast) {
             deos_send_response(msg, DEOS_RESULT_INVALID_PARAMETER, NULL, 0);
         }
-        return;
+        return -EINVAL;
     }
 
     deos_state_t req_state = (deos_state_t)msg->payload[0];
@@ -443,7 +468,7 @@ void deos_state_handle_set_state(const deos_message_t *msg)
         if (!is_broadcast) {
             deos_send_response(msg, DEOS_RESULT_OUT_OF_RANGE, NULL, 0);
         }
-        return;
+        return -EINVAL;
     }
 
     deos_node_id_t targets[DEOS_MAX_LOCAL_NODES];
@@ -455,8 +480,12 @@ void deos_state_handle_set_state(const deos_message_t *msg)
         targets[0] = msg->destination;
         target_count = 1;
     } else {
-        return;
+        return -ENOENT;
     }
+
+    const struct deos_config *cfg = deos_get_config();
+    const deos_node_id_t primary_node = cfg ? cfg->node_id : DEOS_NODE_INVALID;
+    int primary_rc = 0;
 
     for (int i = 0; i < target_count; i++) {
         deos_node_id_t local_node = targets[i];
@@ -473,6 +502,13 @@ void deos_state_handle_set_state(const deos_message_t *msg)
             if (!is_broadcast) {
                 deos_send_response(msg, DEOS_RESULT_NOT_ALLOWED, NULL, 0);
             }
+            if (local_node == primary_node) {
+                primary_rc = -EACCES;
+                if (is_broadcast) {
+                    /* Primary router node rejected broadcast: do not transition hosted nodes */
+                    break;
+                }
+            }
             continue;
         }
 
@@ -480,6 +516,14 @@ void deos_state_handle_set_state(const deos_message_t *msg)
         bool bypass = (req_state == DEOS_STATE_SAFE || req_state == DEOS_STATE_FAULT);
         int rc = apply_state_transition(local_node, req_state, msg->source,
                                         is_global_bcast, bypass, NULL);
+
+        if (local_node == primary_node && rc != 0) {
+            primary_rc = rc;
+            if (is_broadcast) {
+                /* Primary router node rejected broadcast: stop applying to hosted nodes */
+                break;
+            }
+        }
 
         if (!is_broadcast) {
             if (rc == 0) {
@@ -492,4 +536,6 @@ void deos_state_handle_set_state(const deos_message_t *msg)
             }
         }
     }
+
+    return primary_rc;
 }

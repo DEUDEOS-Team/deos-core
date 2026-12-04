@@ -137,10 +137,10 @@ deos_message_handler_t deos_dispatch_find_handler(
  * 
  * @param msg Islenecek cozulmus DEOS mesaji.
  */
-void deos_dispatch_local(const deos_message_t *msg)
+int deos_dispatch_local(const deos_message_t *msg)
 {
     if (!msg) {
-        return;
+        return -EINVAL;
     }
 
     /* Common Network Behaviour */
@@ -148,10 +148,10 @@ void deos_dispatch_local(const deos_message_t *msg)
         switch (msg->command) {
             case DEOS_CMD_SYSTEM_PING:
                 deos_handle_ping(msg);
-                return;
+                return 0;
             case DEOS_CMD_SYSTEM_PONG:
                 deos_handle_pong(msg);
-                return;
+                return 0;
             case DEOS_CMD_SYSTEM_HEARTBEAT:
                 /* Do not auto-consume heartbeat, let application handle it */
                 break;
@@ -164,37 +164,35 @@ void deos_dispatch_local(const deos_message_t *msg)
     if (msg->service == DEOS_SERVICE_SYSTEM && msg->message_class == DEOS_CLASS_REQUEST) {
         if (msg->command == DEOS_CMD_SYSTEM_SUBSCRIBE) {
             deos_subscription_handle_subscribe(msg);
-            return;
+            return 0;
         } else if (msg->command == DEOS_CMD_SYSTEM_UNSUBSCRIBE) {
             deos_subscription_handle_unsubscribe(msg);
-            return;
+            return 0;
         } else if (msg->command == DEOS_CMD_SYSTEM_GET_NODE_INFO) {
             deos_handle_get_node_info(msg);
-            return;
+            return 0;
         } else if (msg->command == DEOS_CMD_SYSTEM_GET_STATE) {
             deos_state_handle_get_state(msg);
-            return;
+            return 0;
         } else if (msg->command == DEOS_CMD_SYSTEM_SET_STATE) {
-            deos_state_handle_set_state(msg);
-            return;
+            return deos_state_handle_set_state(msg);
         }
     }
 
     if (msg->service == DEOS_SERVICE_SYSTEM &&
         msg->message_class == DEOS_CLASS_COMMAND &&
         msg->command == DEOS_CMD_SYSTEM_SET_STATE) {
-        deos_state_handle_set_state(msg);
-        return;
+        return deos_state_handle_set_state(msg);
     }
 
     /* Common Diagnostic Behaviour */
     if (msg->service == DEOS_SERVICE_DIAGNOSTIC) {
         if (msg->message_class == DEOS_CLASS_REQUEST && msg->command == DEOS_CMD_DIAG_GET_FAULTS) {
             deos_fault_handle_get_faults(msg);
-            return;
+            return 0;
         } else if (msg->message_class == DEOS_CLASS_COMMAND && msg->command == DEOS_CMD_DIAG_CLEAR_FAULTS) {
             deos_fault_handle_clear_faults(msg);
-            return;
+            return 0;
         }
     }
 
@@ -204,6 +202,8 @@ void deos_dispatch_local(const deos_message_t *msg)
         LOG_DBG("No handler in registry for Class: 0x%X, Svc: 0x%X, Cmd: 0x%X",
                 msg->message_class, msg->service, msg->command);
     }
+
+    return 0;
 }
 
 /**

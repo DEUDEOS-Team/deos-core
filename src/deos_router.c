@@ -2,6 +2,7 @@
 #include <deos/deos.h>
 #include <deos/deos_fault.h>
 #include <deos/deos_frame.h>
+#include <deos/deos_state.h>
 #include <errno.h>
 #include <zephyr/logging/log.h>
 
@@ -12,6 +13,25 @@ static deos_transport_tx_fn_t transport_tx_registry[DEOS_TRANSPORT_COUNT];
 
 /* Application-defined routing policy lookup */
 static deos_router_lookup_fn_t app_route_lookup = NULL;
+
+static bool is_set_state_message(const deos_message_t *msg) {
+  return (msg->service == DEOS_SERVICE_SYSTEM &&
+          msg->command == DEOS_CMD_SYSTEM_SET_STATE &&
+          (msg->message_class == DEOS_CLASS_COMMAND ||
+           msg->message_class == DEOS_CLASS_REQUEST));
+}
+
+static void transmit_to_transport(deos_transport_t target,
+                                  const deos_message_t *msg) {
+  if (target >= DEOS_TRANSPORT_COUNT || transport_tx_registry[target] == NULL) {
+    return;
+  }
+  int tx_rc = transport_tx_registry[target](msg);
+  if (tx_rc != 0 && msg->priority == DEOS_PRIO_EMERGENCY) {
+    LOG_ERR("[ROUTER !! EMERGENCY TX FAILED] src=0x%02X dst=0x%02X trp=%s rc=%d",
+            msg->source, msg->destination, deos_transport_name(target), tx_rc);
+  }
+}
 
 void deos_router_set_lookup_fn(deos_router_lookup_fn_t lookup_fn) {
   app_route_lookup = lookup_fn;
@@ -65,10 +85,16 @@ void deos_route_message(const deos_message_t *msg,
             deos_command_name(msg->service, msg->command), msg->command,
             deos_class_name(msg->message_class), msg->sequence,
             msg->payload_len);
-    deos_dispatch_local(msg);
-    if (incoming_transport != DEOS_TRANSPORT_CAN_FD &&
-        transport_tx_registry[DEOS_TRANSPORT_CAN_FD] != NULL) {
-      transport_tx_registry[DEOS_TRANSPORT_CAN_FD](msg);
+    int local_rc = deos_dispatch_local(msg);
+    if (local_rc != 0 && incoming_transport != DEOS_TRANSPORT_LOCAL &&
+        is_set_state_message(msg)) {
+      LOG_WRN("[ROUTER !! ENGELLENDI] %s (0x%02X) -> CAN_BROADCAST | "
+              "SET_STATE yerel dogrulamadan reddedildi (rc=%d), iletilmedi",
+              deos_node_name(msg->source), msg->source, local_rc);
+      return;
+    }
+    if (incoming_transport != DEOS_TRANSPORT_CAN_FD) {
+      transmit_to_transport(DEOS_TRANSPORT_CAN_FD, msg);
     }
     return;
   }
@@ -94,7 +120,7 @@ void deos_route_message(const deos_message_t *msg,
             deos_command_name(msg->service, msg->command), msg->command,
             deos_class_name(msg->message_class), msg->sequence,
             msg->payload_len);
-    deos_dispatch_local(msg);
+    (void)deos_dispatch_local(msg);
     return;
   }
 
@@ -107,17 +133,46 @@ void deos_route_message(const deos_message_t *msg,
             deos_command_name(msg->service, msg->command), msg->command,
             deos_class_name(msg->message_class), msg->sequence,
             msg->payload_len);
-    /* Run local handlers */
-    deos_dispatch_local(msg);
+    /* Run local handlers first; gate external SET_STATE broadcasts on local validation */
+    int local_rc = deos_dispatch_local(msg);
+    if (local_rc != 0 && incoming_transport != DEOS_TRANSPORT_LOCAL &&
+        is_set_state_message(msg)) {
+      LOG_WRN("[ROUTER !! ENGELLENDI] %s (0x%02X) -> GLOBAL_BROADCAST | "
+              "SET_STATE yerel dogrulamadan reddedildi (rc=%d), diger hatlara iletilmedi",
+              deos_node_name(msg->source), msg->source, local_rc);
+      return;
+    }
 
     /* Route to all registered transports EXCEPT incoming */
     for (int i = 1; i < DEOS_TRANSPORT_COUNT; i++) {
       deos_transport_t t = (deos_transport_t)i;
       if (t != incoming_transport && transport_tx_registry[t] != NULL) {
-        transport_tx_registry[t](msg);
+        transmit_to_transport(t, msg);
       }
     }
     return;
+  }
+
+  /* Enforce router-level authorization for externally forwarded unicast SET_STATE */
+  if (incoming_transport != DEOS_TRANSPORT_LOCAL && is_set_state_message(msg)) {
+    const struct deos_config *cfg = deos_get_config();
+    if (msg->payload_len != 1) {
+      LOG_WRN("[ROUTER !! ENGELLENDI] %s (0x%02X) -> %s (0x%02X) | "
+              "Gecersiz SET_STATE payload boyutu (%u)",
+              deos_node_name(msg->source), msg->source,
+              deos_node_name(msg->destination), msg->destination,
+              msg->payload_len);
+      return;
+    }
+    deos_state_t req_state = (deos_state_t)msg->payload[0];
+    if (cfg && !deos_state_is_source_allowed(cfg->node_id, msg->source, req_state)) {
+      LOG_WRN("[ROUTER !! ENGELLENDI] %s (0x%02X) -> %s (0x%02X) | "
+              "Yetkisiz kaynak SET_STATE(%s) iletemez",
+              deos_node_name(msg->source), msg->source,
+              deos_node_name(msg->destination), msg->destination,
+              deos_state_name(req_state));
+      return;
+    }
   }
 
   /* Prevent Loopback and check if transport is registered */
@@ -136,7 +191,7 @@ void deos_route_message(const deos_message_t *msg,
             deos_command_name(msg->service, msg->command), msg->command,
             deos_class_name(msg->message_class), msg->sequence,
             msg->payload_len);
-    transport_tx_registry[target_transport](msg);
+    transmit_to_transport(target_transport, msg);
   } else {
     if (target_transport == incoming_transport) {
       LOG_DBG(
