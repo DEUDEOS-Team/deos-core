@@ -247,6 +247,29 @@ typedef deos_transport_t (*deos_router_lookup_fn_t)(deos_node_id_t destination);
 void deos_router_set_lookup_fn(deos_router_lookup_fn_t lookup_fn);
 
 /**
+ * @brief Optional router ingress filter callback (source binding / ACL policy).
+ *
+ * Invoked by the router for every message arriving from a non-LOCAL transport
+ * before local dispatch or forwarding to other transports.
+ *
+ * @param msg                Decoded incoming message.
+ * @param incoming_transport Physical transport on which the message arrived.
+ * @return 0 to allow routing/dispatch, or a negative errno (e.g. -EPERM, -EACCES)
+ *         to reject and drop the message.
+ */
+typedef int (*deos_router_filter_fn_t)(const deos_message_t *msg,
+                                       deos_transport_t incoming_transport);
+
+/**
+ * @brief Set the application-defined router ingress filter callback.
+ *
+ * Passing NULL disables ingress filtering (default).
+ *
+ * @param filter_fn Filter callback function or NULL.
+ */
+void deos_router_set_ingress_filter(deos_router_filter_fn_t filter_fn);
+
+/**
  * @brief Feed an incoming message from a transport into the DEOS core dispatcher.
  *
  * @param msg The received message.

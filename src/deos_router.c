@@ -14,6 +14,9 @@ static deos_transport_tx_fn_t transport_tx_registry[DEOS_TRANSPORT_COUNT];
 /* Application-defined routing policy lookup */
 static deos_router_lookup_fn_t app_route_lookup = NULL;
 
+/* Optional application-defined ingress filter (source binding & command ACL) */
+static deos_router_filter_fn_t app_ingress_filter = NULL;
+
 static bool is_set_state_message(const deos_message_t *msg) {
   return (msg->service == DEOS_SERVICE_SYSTEM &&
           msg->command == DEOS_CMD_SYSTEM_SET_STATE &&
@@ -38,10 +41,16 @@ void deos_router_set_lookup_fn(deos_router_lookup_fn_t lookup_fn) {
   LOG_DBG("Routing policy lookup function set");
 }
 
+void deos_router_set_ingress_filter(deos_router_filter_fn_t filter_fn) {
+  app_ingress_filter = filter_fn;
+  LOG_DBG("Router ingress filter %s", filter_fn ? "enabled" : "cleared");
+}
+
 int deos_router_init(void) {
   for (int i = 0; i < DEOS_TRANSPORT_COUNT; i++) {
     transport_tx_registry[i] = NULL;
   }
+  app_ingress_filter = NULL;
   LOG_INF("Router functionality initialized");
   return 0;
 }
@@ -74,6 +83,21 @@ void deos_route_message(const deos_message_t *msg,
           deos_service_name(msg->service),
           deos_command_name(msg->service, msg->command), msg->command,
           deos_class_name(msg->message_class), msg->sequence, msg->payload_len);
+
+  if (incoming_transport != DEOS_TRANSPORT_LOCAL && app_ingress_filter != NULL) {
+    int filter_rc = app_ingress_filter(msg, incoming_transport);
+    if (filter_rc != 0) {
+      LOG_WRN("[ROUTER !! INGRESS DROP] %s (0x%02X) -> %s (0x%02X) | Hat: %s | "
+              "Srv: %s | Cmd: %s (0x%02X) | Cls: %s | rc=%d",
+              deos_node_name(msg->source), msg->source,
+              deos_node_name(msg->destination), msg->destination,
+              deos_transport_name(incoming_transport),
+              deos_service_name(msg->service),
+              deos_command_name(msg->service, msg->command), msg->command,
+              deos_class_name(msg->message_class), filter_rc);
+      return;
+    }
+  }
 
   if (msg->destination == DEOS_NODE_CAN_BROADCAST) {
     LOG_INF("[ROUTER -> CAN YAYIN] %s (0x%02X) -> CAN_BROADCAST (0xFE) | "
