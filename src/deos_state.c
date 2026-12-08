@@ -14,6 +14,8 @@ struct deos_state_node_ctx {
     atomic_t state;
     deos_node_id_t allowed_sources[DEOS_STATE_MAX_ALLOWED_SOURCES];
     uint8_t allowed_source_count;
+    deos_node_id_t safe_sources[DEOS_STATE_MAX_SAFE_SOURCES];
+    uint8_t safe_source_count;
     deos_state_validate_fn_t on_validate;
     deos_state_change_fn_t on_change;
     void *cb_ctx;
@@ -191,6 +193,70 @@ int deos_state_clear_allowed_sources(void)
     return deos_state_clear_allowed_sources_for_node(cfg->node_id);
 }
 
+int deos_state_allow_safe_source_for_node(deos_node_id_t local_node, deos_node_id_t source_node)
+{
+    if (source_node == DEOS_NODE_INVALID ||
+        source_node == DEOS_NODE_CAN_BROADCAST ||
+        source_node == DEOS_NODE_GLOBAL_BROADCAST) {
+        return -EINVAL;
+    }
+
+    int idx = deos_get_local_node_index(local_node);
+    if (idx < 0) {
+        return -EPERM;
+    }
+
+    k_mutex_lock(&state_lock, K_FOREVER);
+    struct deos_state_node_ctx *ctx = &state_ctxs[idx];
+
+    for (uint8_t i = 0; i < ctx->safe_source_count; i++) {
+        if (ctx->safe_sources[i] == source_node) {
+            k_mutex_unlock(&state_lock);
+            return 0;
+        }
+    }
+
+    if (ctx->safe_source_count >= DEOS_STATE_MAX_SAFE_SOURCES) {
+        k_mutex_unlock(&state_lock);
+        return -ENOSPC;
+    }
+
+    ctx->safe_sources[ctx->safe_source_count++] = source_node;
+    k_mutex_unlock(&state_lock);
+    return 0;
+}
+
+int deos_state_allow_safe_source(deos_node_id_t source_node)
+{
+    const struct deos_config *cfg = deos_get_config();
+    if (!cfg) {
+        return -ENODEV;
+    }
+    return deos_state_allow_safe_source_for_node(cfg->node_id, source_node);
+}
+
+int deos_state_clear_safe_sources_for_node(deos_node_id_t local_node)
+{
+    int idx = deos_get_local_node_index(local_node);
+    if (idx < 0) {
+        return -EPERM;
+    }
+
+    k_mutex_lock(&state_lock, K_FOREVER);
+    state_ctxs[idx].safe_source_count = 0;
+    k_mutex_unlock(&state_lock);
+    return 0;
+}
+
+int deos_state_clear_safe_sources(void)
+{
+    const struct deos_config *cfg = deos_get_config();
+    if (!cfg) {
+        return -ENODEV;
+    }
+    return deos_state_clear_safe_sources_for_node(cfg->node_id);
+}
+
 bool deos_state_is_source_allowed(deos_node_id_t local_node,
                                   deos_node_id_t source_node,
                                   deos_state_t requested_state)
@@ -211,15 +277,35 @@ bool deos_state_is_source_allowed(deos_node_id_t local_node,
 
     /*
      * SAFE is strictly operator / physical E-STOP controlled:
-     * only operator nodes (GROUND_CONTROL, TEXTUAL, DIAG_TOOL) and MAIN_STM32
-     * may command DEOS_STATE_SAFE. Autonomy (ROS_BRIDGE) and vehicle ECUs may
-     * only escalate to DEOS_STATE_FAULT.
+     * operator nodes (GROUND_CONTROL, TEXTUAL, DIAG_TOOL), MAIN_STM32, and
+     * any additional physical E-STOP owner explicitly registered via
+     * deos_state_allow_safe_source[_for_node]() may command DEOS_STATE_SAFE.
+     * Autonomy (ROS_BRIDGE) and non-E-STOP ECUs may only escalate to FAULT.
      */
     if (requested_state == DEOS_STATE_SAFE) {
-        return (source_node == DEOS_NODE_MAIN_STM32 ||
-                source_node == DEOS_NODE_GROUND_CONTROL ||
-                source_node == DEOS_NODE_TEXTUAL ||
-                source_node == DEOS_NODE_DIAG_TOOL);
+        if (source_node == DEOS_NODE_MAIN_STM32 ||
+            source_node == DEOS_NODE_GROUND_CONTROL ||
+            source_node == DEOS_NODE_TEXTUAL ||
+            source_node == DEOS_NODE_DIAG_TOOL) {
+            return true;
+        }
+
+        int safe_idx = deos_get_local_node_index(local_node);
+        if (safe_idx < 0) {
+            return false;
+        }
+
+        bool safe_allowed = false;
+        k_mutex_lock(&state_lock, K_FOREVER);
+        struct deos_state_node_ctx *sctx = &state_ctxs[safe_idx];
+        for (uint8_t i = 0; i < sctx->safe_source_count; i++) {
+            if (sctx->safe_sources[i] == source_node) {
+                safe_allowed = true;
+                break;
+            }
+        }
+        k_mutex_unlock(&state_lock);
+        return safe_allowed;
     }
 
     int idx = deos_get_local_node_index(local_node);

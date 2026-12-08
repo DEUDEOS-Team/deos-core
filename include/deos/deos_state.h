@@ -11,6 +11,7 @@ extern "C" {
 #endif
 
 #define DEOS_STATE_MAX_ALLOWED_SOURCES 8
+#define DEOS_STATE_MAX_SAFE_SOURCES    4
 
 /**
  * @brief Application-specific transition guard callback.
@@ -76,7 +77,8 @@ int deos_state_set_for_node(deos_node_id_t local_node, deos_state_t new_state);
  * is added, only listed sources may issue normal SET_STATE commands.
  * Entering DEOS_STATE_FAULT is always permitted from any valid node.
  * Entering DEOS_STATE_SAFE is restricted to operator nodes (GROUND_CONTROL,
- * TEXTUAL, DIAG_TOOL), MAIN_STM32 (physical E-STOP), or the local node itself.
+ * TEXTUAL, DIAG_TOOL), MAIN_STM32, the local node itself, and any additional
+ * physical E-STOP owner nodes explicitly authorized via deos_state_allow_safe_source().
  */
 int deos_state_allow_source(deos_node_id_t source_node);
 
@@ -94,6 +96,27 @@ int deos_state_clear_allowed_sources(void);
  * @brief Clear all entries in the SET_STATE source allowlist for a specific local node.
  */
 int deos_state_clear_allowed_sources_for_node(deos_node_id_t local_node);
+
+/**
+ * @brief Authorize an additional node (e.g. a remote ECU hosting a physical E-STOP
+ *        button) to command DEOS_STATE_SAFE on the primary local node.
+ */
+int deos_state_allow_safe_source(deos_node_id_t source_node);
+
+/**
+ * @brief Authorize an additional node to command DEOS_STATE_SAFE on a specific local node.
+ */
+int deos_state_allow_safe_source_for_node(deos_node_id_t local_node, deos_node_id_t source_node);
+
+/**
+ * @brief Clear all additional DEOS_STATE_SAFE source entries (primary node).
+ */
+int deos_state_clear_safe_sources(void);
+
+/**
+ * @brief Clear all additional DEOS_STATE_SAFE source entries for a specific local node.
+ */
+int deos_state_clear_safe_sources_for_node(deos_node_id_t local_node);
 
 /**
  * @brief Check whether source_node is authorized to request requested_state on local_node.
