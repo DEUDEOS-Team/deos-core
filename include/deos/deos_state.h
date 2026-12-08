@@ -71,6 +71,43 @@ int deos_state_set(deos_state_t new_state);
 int deos_state_set_for_node(deos_node_id_t local_node, deos_state_t new_state);
 
 /**
+ * @brief Trigger a physical E-STOP event on the primary local node.
+ *
+ * Latches the local E-STOP hold flag, transitions to DEOS_STATE_SAFE, and emits
+ * a PRIO_EMERGENCY GLOBAL_BROADCAST SET_STATE(SAFE). Leaving SAFE is blocked
+ * until deos_state_release_estop() is called and an operator commands STANDBY.
+ */
+int deos_state_trigger_estop(void);
+
+/**
+ * @brief Trigger a physical E-STOP event on a specific local node.
+ */
+int deos_state_trigger_estop_for_node(deos_node_id_t local_node);
+
+/**
+ * @brief Release the active physical E-STOP hold on the primary local node.
+ *
+ * Clears the active hold interlock while keeping the node in latched
+ * DEOS_STATE_SAFE until an operator explicitly commands SET_STATE(STANDBY).
+ */
+int deos_state_release_estop(void);
+
+/**
+ * @brief Release the active physical E-STOP hold on a specific local node.
+ */
+int deos_state_release_estop_for_node(deos_node_id_t local_node);
+
+/**
+ * @brief Query whether a local physical E-STOP is currently held active (primary node).
+ */
+bool deos_state_is_estop_active(void);
+
+/**
+ * @brief Query whether a local physical E-STOP is currently held active on a specific local node.
+ */
+bool deos_state_is_estop_active_for_node(deos_node_id_t local_node);
+
+/**
  * @brief Add a node ID to the authorized SET_STATE source allowlist (primary node).
  *
  * If no sources are added, all valid nodes are accepted. Once at least one source

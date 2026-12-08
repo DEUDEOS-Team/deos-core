@@ -12,6 +12,7 @@ LOG_MODULE_REGISTER(deos_state, LOG_LEVEL_INF);
 
 struct deos_state_node_ctx {
     atomic_t state;
+    atomic_t estop_active;
     deos_node_id_t allowed_sources[DEOS_STATE_MAX_ALLOWED_SOURCES];
     uint8_t allowed_source_count;
     deos_node_id_t safe_sources[DEOS_STATE_MAX_SAFE_SOURCES];
@@ -93,6 +94,7 @@ int deos_state_init(void)
     memset(state_ctxs, 0, sizeof(state_ctxs));
     for (int i = 0; i < DEOS_MAX_LOCAL_NODES; i++) {
         atomic_set(&state_ctxs[i].state, (atomic_val_t)DEOS_STATE_INIT);
+        atomic_set(&state_ctxs[i].estop_active, 0);
     }
     LOG_DBG("State machine manager initialized");
     return 0;
@@ -402,6 +404,16 @@ static int apply_state_transition(deos_node_id_t local_node,
         return -EACCES;
     }
 
+    /* Block leaving SAFE while local physical E-STOP is still held active */
+    if (cur_state == DEOS_STATE_SAFE &&
+        new_state == DEOS_STATE_STANDBY &&
+        atomic_get(&state_ctxs[idx].estop_active) != 0) {
+        LOG_WRN("SAFE -> STANDBY rejected on %s: local physical E-STOP is still active",
+                deos_node_name(local_node));
+        k_mutex_unlock(&transition_lock);
+        return -EACCES;
+    }
+
     /* Block leaving SAFE or FAULT while an active/latched CRITICAL fault exists on this node */
     if ((cur_state == DEOS_STATE_FAULT || cur_state == DEOS_STATE_SAFE) &&
         new_state == DEOS_STATE_STANDBY &&
@@ -479,6 +491,67 @@ int deos_state_set(deos_state_t new_state)
         return -ENODEV;
     }
     return deos_state_set_for_node(cfg->node_id, new_state);
+}
+
+int deos_state_trigger_estop_for_node(deos_node_id_t local_node)
+{
+    int idx = deos_get_local_node_index(local_node);
+    if (idx < 0) {
+        return -EPERM;
+    }
+
+    atomic_set(&state_ctxs[idx].estop_active, 1);
+    return deos_fault_raise_for_node(local_node,
+                                     DEOS_FAULT_ESTOP_TRIGGERED,
+                                     DEOS_FAULT_SEVERITY_CRITICAL);
+}
+
+int deos_state_trigger_estop(void)
+{
+    const struct deos_config *cfg = deos_get_config();
+    if (!cfg) {
+        return -ENODEV;
+    }
+    return deos_state_trigger_estop_for_node(cfg->node_id);
+}
+
+int deos_state_release_estop_for_node(deos_node_id_t local_node)
+{
+    int idx = deos_get_local_node_index(local_node);
+    if (idx < 0) {
+        return -EPERM;
+    }
+
+    atomic_set(&state_ctxs[idx].estop_active, 0);
+    int rc = deos_fault_set_inactive_for_node(local_node, DEOS_FAULT_ESTOP_TRIGGERED);
+    return (rc == -ENOENT) ? 0 : rc;
+}
+
+int deos_state_release_estop(void)
+{
+    const struct deos_config *cfg = deos_get_config();
+    if (!cfg) {
+        return -ENODEV;
+    }
+    return deos_state_release_estop_for_node(cfg->node_id);
+}
+
+bool deos_state_is_estop_active_for_node(deos_node_id_t local_node)
+{
+    int idx = deos_get_local_node_index(local_node);
+    if (idx < 0) {
+        return false;
+    }
+    return atomic_get(&state_ctxs[idx].estop_active) != 0;
+}
+
+bool deos_state_is_estop_active(void)
+{
+    const struct deos_config *cfg = deos_get_config();
+    if (!cfg) {
+        return false;
+    }
+    return deos_state_is_estop_active_for_node(cfg->node_id);
 }
 
 void deos_state_on_critical_fault(deos_node_id_t local_node, uint16_t fault_id)
