@@ -501,9 +501,19 @@ int deos_state_trigger_estop_for_node(deos_node_id_t local_node)
     }
 
     atomic_set(&state_ctxs[idx].estop_active, 1);
-    return deos_fault_raise_for_node(local_node,
-                                     DEOS_FAULT_ESTOP_TRIGGERED,
-                                     DEOS_FAULT_SEVERITY_CRITICAL);
+    int frc = deos_fault_raise_for_node(local_node,
+                                        DEOS_FAULT_ESTOP_TRIGGERED,
+                                        DEOS_FAULT_SEVERITY_CRITICAL);
+    if (frc != 0) {
+        /*
+         * Safety guarantee: a full diagnostic fault table (-ENOSPC) must NEVER
+         * block a physical E-STOP from entering SAFE and broadcasting emergency SAFE.
+         */
+        LOG_ERR("[%s] Fault table write failed (%d) during E-STOP; forcing SAFE directly",
+                deos_node_name(local_node), frc);
+        deos_state_on_critical_fault(local_node, DEOS_FAULT_ESTOP_TRIGGERED);
+    }
+    return 0;
 }
 
 int deos_state_trigger_estop(void)
