@@ -79,6 +79,15 @@ int deos_register_handler(deos_message_class_t message_class,
 int deos_register_local_node(deos_node_id_t node_id);
 
 /**
+ * @brief Retrieve all registered local logical node IDs (primary + hosted).
+ *
+ * @param nodes     Output buffer for local node IDs.
+ * @param max_nodes Maximum number of entries to write into @p nodes.
+ * @return Number of local nodes written into @p nodes.
+ */
+int deos_get_local_nodes(deos_node_id_t *nodes, int max_nodes);
+
+/**
  * @brief Register a handler for a specific local node.
  */
 int deos_register_handler_for_node(deos_node_id_t local_node,
