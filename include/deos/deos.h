@@ -279,6 +279,22 @@ typedef int (*deos_router_filter_fn_t)(const deos_message_t *msg,
 void deos_router_set_ingress_filter(deos_router_filter_fn_t filter_fn);
 
 /**
+ * @brief Configure an optional promiscuous traffic-mirror (tap) transport on the router.
+ *
+ * When set to a registered physical transport (e.g. DEOS_TRANSPORT_USB_CDC),
+ * every routed message (local, unicast, CAN broadcast, global broadcast, and
+ * overheard same-bus traffic) that did not originate from the mirror transport
+ * and was not already transmitted to it by normal routing receives exactly one
+ * best-effort non-blocking mirrored copy.
+ *
+ * Pass DEOS_TRANSPORT_UNKNOWN to disable mirroring (default).
+ *
+ * @param transport Physical transport ID to mirror traffic to, or DEOS_TRANSPORT_UNKNOWN.
+ * @return 0 on success, -EINVAL if invalid.
+ */
+int deos_router_set_mirror_transport(deos_transport_t transport);
+
+/**
  * @brief Feed an incoming message from a transport into the DEOS core dispatcher.
  *
  * @param msg The received message.

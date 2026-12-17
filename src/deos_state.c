@@ -279,7 +279,7 @@ bool deos_state_is_source_allowed(deos_node_id_t local_node,
 
     /*
      * SAFE is strictly operator / physical E-STOP controlled:
-     * operator nodes (GROUND_CONTROL, TEXTUAL, DIAG_TOOL), MAIN_STM32, and
+     * operator nodes (GROUND_CONTROL, DIAG_TOOL), MAIN_STM32, and
      * any additional physical E-STOP owner explicitly registered via
      * deos_state_allow_safe_source[_for_node]() may command DEOS_STATE_SAFE.
      * Autonomy (ROS_BRIDGE) and non-E-STOP ECUs may only escalate to FAULT.
@@ -287,7 +287,6 @@ bool deos_state_is_source_allowed(deos_node_id_t local_node,
     if (requested_state == DEOS_STATE_SAFE) {
         if (source_node == DEOS_NODE_MAIN_STM32 ||
             source_node == DEOS_NODE_GROUND_CONTROL ||
-            source_node == DEOS_NODE_TEXTUAL ||
             source_node == DEOS_NODE_DIAG_TOOL) {
             return true;
         }

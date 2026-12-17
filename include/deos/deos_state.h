@@ -114,7 +114,7 @@ bool deos_state_is_estop_active_for_node(deos_node_id_t local_node);
  * is added, only listed sources may issue normal SET_STATE commands.
  * Entering DEOS_STATE_FAULT is always permitted from any valid node.
  * Entering DEOS_STATE_SAFE is restricted to operator nodes (GROUND_CONTROL,
- * TEXTUAL, DIAG_TOOL), MAIN_STM32, the local node itself, and any additional
+ * DIAG_TOOL), MAIN_STM32, the local node itself, and any additional
  * physical E-STOP owner nodes explicitly authorized via deos_state_allow_safe_source().
  */
 int deos_state_allow_source(deos_node_id_t source_node);
