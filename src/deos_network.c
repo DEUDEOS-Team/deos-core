@@ -315,6 +315,17 @@ static void send_net_stats_frame(deos_node_id_t source_node,
     }
 }
 
+static bool is_transport_supported(deos_transport_t transport)
+{
+    if (transport == DEOS_TRANSPORT_LOCAL) {
+        return true;
+    }
+    if (transport >= DEOS_TRANSPORT_COUNT) {
+        return false;
+    }
+    return (deos_router_get_transport(transport) != NULL);
+}
+
 static void net_stats_transfer_work_handler(struct k_work *work)
 {
     ARG_UNUSED(work);
@@ -331,9 +342,14 @@ static void net_stats_transfer_work_handler(struct k_work *work)
     src = net_stats_xfer.source_node;
     dst = net_stats_xfer.destination;
     trp_idx = net_stats_xfer.next_transport;
+    while (trp_idx < DEOS_TRANSPORT_COUNT &&
+           !is_transport_supported((deos_transport_t)trp_idx)) {
+        trp_idx++;
+    }
     if (trp_idx < DEOS_TRANSPORT_COUNT) {
-        net_stats_xfer.next_transport++;
+        net_stats_xfer.next_transport = (uint8_t)(trp_idx + 1U);
     } else {
+        net_stats_xfer.next_transport = DEOS_TRANSPORT_COUNT;
         net_stats_xfer.active = false;
     }
     k_mutex_unlock(&net_stats_xfer.lock);
@@ -471,6 +487,10 @@ void deos_net_stats_handle_get(const deos_message_t *msg)
         deos_transport_t trp = (deos_transport_t)msg->payload[0];
         if (trp >= DEOS_TRANSPORT_COUNT) {
             deos_send_response(msg, DEOS_RESULT_OUT_OF_RANGE, NULL, 0);
+            return;
+        }
+        if (!is_transport_supported(trp)) {
+            deos_send_response(msg, DEOS_RESULT_UNSUPPORTED, NULL, 0);
             return;
         }
         struct deos_transport_stats snap = {0};
