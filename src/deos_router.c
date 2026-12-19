@@ -4,9 +4,24 @@
 #include <deos/deos_frame.h>
 #include <deos/deos_state.h>
 #include <errno.h>
+#include <string.h>
+#include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 
 LOG_MODULE_REGISTER(deos_router, LOG_LEVEL_INF);
+
+#define DEOS_ROUTER_MAX_DISPATCH_CTX 8
+
+struct deos_router_dispatch_ctx {
+  bool in_use;
+  k_tid_t tid;
+  deos_transport_t incoming_transport;
+  deos_node_id_t destination;
+  deos_service_id_t service;
+  uint8_t command;
+  uint8_t payload_len;
+  uint8_t payload[DEOS_MAX_PAYLOAD_LEN];
+};
 
 /* Registry for transport TX callbacks */
 static deos_transport_tx_fn_t transport_tx_registry[DEOS_TRANSPORT_COUNT];
@@ -19,6 +34,112 @@ static deos_router_filter_fn_t app_ingress_filter = NULL;
 
 /* Optional promiscuous traffic-mirror transport (e.g. DEOS_TRANSPORT_USB_CDC) */
 static deos_transport_t mirror_transport = DEOS_TRANSPORT_UNKNOWN;
+
+/* Per-thread active external dispatch context for Split Horizon re-broadcast protection */
+static struct deos_router_dispatch_ctx dispatch_ctx_table[DEOS_ROUTER_MAX_DISPATCH_CTX];
+static struct k_spinlock dispatch_ctx_lock;
+
+static bool get_current_dispatch_ctx(struct deos_router_dispatch_ctx *out) {
+  if (k_is_in_isr()) {
+    return false;
+  }
+  k_tid_t tid = k_current_get();
+  if (tid == NULL) {
+    return false;
+  }
+
+  bool found = false;
+  k_spinlock_key_t key = k_spin_lock(&dispatch_ctx_lock);
+  for (int i = 0; i < DEOS_ROUTER_MAX_DISPATCH_CTX; i++) {
+    if (dispatch_ctx_table[i].in_use && dispatch_ctx_table[i].tid == tid) {
+      if (out != NULL) {
+        *out = dispatch_ctx_table[i];
+      }
+      found = true;
+      break;
+    }
+  }
+  k_spin_unlock(&dispatch_ctx_lock, key);
+  return found;
+}
+
+static int dispatch_local_with_ctx(const deos_message_t *msg,
+                                   deos_transport_t incoming_transport) {
+  if (incoming_transport == DEOS_TRANSPORT_LOCAL || k_is_in_isr()) {
+    return deos_dispatch_local(msg);
+  }
+
+  k_tid_t tid = k_current_get();
+  if (tid == NULL) {
+    return deos_dispatch_local(msg);
+  }
+
+  struct deos_router_dispatch_ctx prev = {0};
+  bool had_prev = false;
+  int slot = -1;
+
+  k_spinlock_key_t key = k_spin_lock(&dispatch_ctx_lock);
+  for (int i = 0; i < DEOS_ROUTER_MAX_DISPATCH_CTX; i++) {
+    if (dispatch_ctx_table[i].in_use && dispatch_ctx_table[i].tid == tid) {
+      slot = i;
+      prev = dispatch_ctx_table[i];
+      had_prev = true;
+      break;
+    }
+    if (!dispatch_ctx_table[i].in_use && slot < 0) {
+      slot = i;
+    }
+  }
+
+  if (slot >= 0) {
+    uint8_t copy_len = (msg->payload_len <= DEOS_MAX_PAYLOAD_LEN)
+                           ? msg->payload_len
+                           : DEOS_MAX_PAYLOAD_LEN;
+    dispatch_ctx_table[slot].in_use = true;
+    dispatch_ctx_table[slot].tid = tid;
+    dispatch_ctx_table[slot].incoming_transport = incoming_transport;
+    dispatch_ctx_table[slot].destination = msg->destination;
+    dispatch_ctx_table[slot].service = msg->service;
+    dispatch_ctx_table[slot].command = msg->command;
+    dispatch_ctx_table[slot].payload_len = copy_len;
+    if (copy_len > 0U) {
+      memcpy(dispatch_ctx_table[slot].payload, msg->payload, copy_len);
+    }
+  }
+  k_spin_unlock(&dispatch_ctx_lock, key);
+
+  int rc = deos_dispatch_local(msg);
+
+  if (slot >= 0) {
+    key = k_spin_lock(&dispatch_ctx_lock);
+    if (had_prev) {
+      dispatch_ctx_table[slot] = prev;
+    } else {
+      dispatch_ctx_table[slot].in_use = false;
+      dispatch_ctx_table[slot].tid = NULL;
+    }
+    k_spin_unlock(&dispatch_ctx_lock, key);
+  }
+
+  return rc;
+}
+
+deos_transport_t deos_router_get_current_incoming_transport(void) {
+  struct deos_router_dispatch_ctx ctx;
+  if (get_current_dispatch_ctx(&ctx)) {
+    return ctx.incoming_transport;
+  }
+  return DEOS_TRANSPORT_LOCAL;
+}
+
+bool deos_router_in_external_broadcast_dispatch(void) {
+  struct deos_router_dispatch_ctx ctx;
+  if (get_current_dispatch_ctx(&ctx)) {
+    return (ctx.incoming_transport != DEOS_TRANSPORT_LOCAL &&
+            ctx.destination == DEOS_NODE_GLOBAL_BROADCAST);
+  }
+  return false;
+}
 
 static bool is_set_state_message(const deos_message_t *msg) {
   return (msg->service == DEOS_SERVICE_SYSTEM &&
@@ -85,6 +206,9 @@ int deos_router_init(void) {
   }
   app_ingress_filter = NULL;
   mirror_transport = DEOS_TRANSPORT_UNKNOWN;
+  k_spinlock_key_t key = k_spin_lock(&dispatch_ctx_lock);
+  memset(dispatch_ctx_table, 0, sizeof(dispatch_ctx_table));
+  k_spin_unlock(&dispatch_ctx_lock, key);
   LOG_INF("Router functionality initialized");
   return 0;
 }
@@ -143,7 +267,7 @@ void deos_route_message(const deos_message_t *msg,
             deos_command_name(msg->service, msg->command), msg->command,
             deos_class_name(msg->message_class), msg->sequence,
             msg->payload_len);
-    int local_rc = deos_dispatch_local(msg);
+    int local_rc = dispatch_local_with_ctx(msg, incoming_transport);
     if (local_rc != 0 && incoming_transport != DEOS_TRANSPORT_LOCAL &&
         is_set_state_message(msg)) {
       LOG_WRN("[ROUTER !! ENGELLENDI] %s (0x%02X) -> CAN_BROADCAST | "
@@ -184,11 +308,45 @@ void deos_route_message(const deos_message_t *msg,
             deos_class_name(msg->message_class), msg->sequence,
             msg->payload_len);
     mirror_if_needed(msg, incoming_transport, false);
-    (void)deos_dispatch_local(msg);
+    (void)dispatch_local_with_ctx(msg, incoming_transport);
     return;
   }
 
   if (target_transport == DEOS_TRANSPORT_BROADCAST_ALL) {
+    /*
+     * Split Horizon re-broadcast guard: if a local handler synchronously calls
+     * deos_send(GLOBAL_BROADCAST, ...) while handling an external GLOBAL_BROADCAST
+     * of the same (service, command), suppress the redundant echo so it neither
+     * loops back onto the original ingress transport nor duplicates on other buses.
+     * Distinct DEOS_PRIO_EMERGENCY escalations (e.g. CRITICAL FAULT) are never blocked.
+     */
+    if (incoming_transport == DEOS_TRANSPORT_LOCAL) {
+      struct deos_router_dispatch_ctx active_ctx;
+      if (get_current_dispatch_ctx(&active_ctx) &&
+          active_ctx.incoming_transport != DEOS_TRANSPORT_LOCAL &&
+          active_ctx.destination == DEOS_NODE_GLOBAL_BROADCAST) {
+        bool same_cmd = (msg->service == active_ctx.service &&
+                         msg->command == active_ctx.command);
+        bool same_payload =
+            (msg->payload_len == active_ctx.payload_len) &&
+            (msg->payload_len == 0U ||
+             memcmp(msg->payload, active_ctx.payload, msg->payload_len) == 0);
+        bool is_distinct_emergency =
+            (msg->priority == DEOS_PRIO_EMERGENCY) && !(same_cmd && same_payload);
+
+        if (same_cmd && !is_distinct_emergency) {
+          LOG_WRN("[ROUTER !! RE-BROADCAST BLOCKED] %s (0x%02X) -> GLOBAL_BROADCAST | "
+                  "Srv: %s | Cmd: %s (0x%02X) | Active external broadcast from %s (Split Horizon)",
+                  deos_node_name(msg->source), msg->source,
+                  deos_service_name(msg->service),
+                  deos_command_name(msg->service, msg->command), msg->command,
+                  deos_transport_name(active_ctx.incoming_transport));
+          deos_fault_raise(DEOS_FAULT_ROUTER_LOOPBACK_DETECTED, DEOS_FAULT_SEVERITY_WARNING);
+          return;
+        }
+      }
+    }
+
     LOG_INF("[ROUTER -> BROADCAST] %s (0x%02X) -> TUM DUGUMLER | Hat: %s | "
             "Srv: %s | Cmd: %s (0x%02X) | Cls: %s | Seq: %u | Boyut: %d B",
             deos_node_name(msg->source), msg->source,
@@ -198,7 +356,7 @@ void deos_route_message(const deos_message_t *msg,
             deos_class_name(msg->message_class), msg->sequence,
             msg->payload_len);
     /* Run local handlers first; gate external SET_STATE broadcasts on local validation */
-    int local_rc = deos_dispatch_local(msg);
+    int local_rc = dispatch_local_with_ctx(msg, incoming_transport);
     if (local_rc != 0 && incoming_transport != DEOS_TRANSPORT_LOCAL &&
         is_set_state_message(msg)) {
       LOG_WRN("[ROUTER !! ENGELLENDI] %s (0x%02X) -> GLOBAL_BROADCAST | "

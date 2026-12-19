@@ -295,6 +295,24 @@ void deos_router_set_ingress_filter(deos_router_filter_fn_t filter_fn);
 int deos_router_set_mirror_transport(deos_transport_t transport);
 
 /**
+ * @brief Return the incoming transport of the external message currently being
+ *        dispatched locally on the calling thread.
+ *
+ * Returns DEOS_TRANSPORT_LOCAL when called outside an active external router
+ * dispatch on the calling thread.
+ */
+deos_transport_t deos_router_get_current_incoming_transport(void);
+
+/**
+ * @brief Return true if the calling thread is currently inside a local handler
+ *        invoked for an externally received GLOBAL_BROADCAST (0xFF) message.
+ *
+ * Local handlers can query this to avoid redundant re-broadcasts that would
+ * otherwise violate Split Horizon.
+ */
+bool deos_router_in_external_broadcast_dispatch(void);
+
+/**
  * @brief Feed an incoming message from a transport into the DEOS core dispatcher.
  *
  * @param msg The received message.
