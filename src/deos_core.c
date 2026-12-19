@@ -60,6 +60,12 @@ int deos_init(const struct deos_config *config)
         return ret;
     }
 
+    ret = deos_net_stats_init();
+    if (ret != 0) {
+        LOG_ERR("Failed to init network statistics");
+        return ret;
+    }
+
     ret = deos_subscription_init();
     if (ret != 0) {
         LOG_ERR("Failed to init subscription engine");

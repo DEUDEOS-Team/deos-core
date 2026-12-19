@@ -313,6 +313,63 @@ deos_transport_t deos_router_get_current_incoming_transport(void);
 bool deos_router_in_external_broadcast_dispatch(void);
 
 /**
+ * @brief Per-transport runtime network statistics snapshot.
+ */
+struct deos_transport_stats {
+    uint32_t rx_frames;          /**< Successfully received frames */
+    uint32_t tx_frames;          /**< Successfully transmitted frames */
+    uint32_t rx_bytes;           /**< Total received bytes */
+    uint32_t tx_bytes;           /**< Total transmitted bytes */
+    uint32_t dropped_no_route;   /**< Frames dropped due to unmapped/unavailable route */
+    uint32_t dropped_queue_full; /**< Frames dropped due to full TX/RX queue */
+    uint32_t crc_errors;         /**< Frame CRC / decode errors */
+};
+
+/**
+ * @brief Record a successfully received frame and byte count on a transport (lock-free, ISR-safe).
+ */
+void deos_net_stats_record_rx(deos_transport_t transport, uint32_t bytes);
+
+/**
+ * @brief Record a successfully transmitted frame and byte count on a transport (lock-free, ISR-safe).
+ */
+void deos_net_stats_record_tx(deos_transport_t transport, uint32_t bytes);
+
+/**
+ * @brief Record a frame dropped due to missing route or unavailable transport (lock-free, ISR-safe).
+ */
+void deos_net_stats_record_drop_no_route(deos_transport_t transport);
+
+/**
+ * @brief Record a frame dropped due to a full TX/RX queue or ring buffer (lock-free, ISR-safe).
+ */
+void deos_net_stats_record_drop_queue_full(deos_transport_t transport);
+
+/**
+ * @brief Record a wire CRC mismatch or frame decode error on a transport (lock-free, ISR-safe).
+ */
+void deos_net_stats_record_crc_error(deos_transport_t transport);
+
+/**
+ * @brief Read a thread-safe snapshot of runtime statistics for a transport.
+ *
+ * @param transport Transport ID (0..DEOS_TRANSPORT_COUNT-1).
+ * @param out       Destination snapshot struct.
+ * @return 0 on success, -EINVAL on invalid arguments.
+ */
+int deos_net_stats_get(deos_transport_t transport, struct deos_transport_stats *out);
+
+/**
+ * @brief Reset all runtime statistics counters for a single transport.
+ */
+void deos_net_stats_reset(deos_transport_t transport);
+
+/**
+ * @brief Reset all runtime statistics counters across all transports.
+ */
+void deos_net_stats_reset_all(void);
+
+/**
  * @brief Feed an incoming message from a transport into the DEOS core dispatcher.
  *
  * @param msg The received message.

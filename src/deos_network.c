@@ -251,3 +251,247 @@ void deos_handle_get_node_info(const deos_message_t *msg)
         LOG_ERR("Failed to send NODE_INFO response to 0x%02X: %d", msg->source, ret);
     }
 }
+
+/*
+ * Per-Transport Runtime Network Statistics (GET_NET_STATS)
+ */
+struct deos_transport_stats_atomic {
+    atomic_t rx_frames;
+    atomic_t tx_frames;
+    atomic_t rx_bytes;
+    atomic_t tx_bytes;
+    atomic_t dropped_no_route;
+    atomic_t dropped_queue_full;
+    atomic_t crc_errors;
+};
+
+struct deos_net_stats_transfer {
+    bool active;
+    deos_node_id_t source_node;
+    deos_node_id_t destination;
+    uint8_t next_transport;
+    struct k_mutex lock;
+    struct k_work_delayable work;
+};
+
+static struct deos_transport_stats_atomic net_stats_tbl[DEOS_TRANSPORT_COUNT];
+static struct deos_net_stats_transfer net_stats_xfer;
+
+static void pack_net_stats_body(deos_transport_t transport_id,
+                                const struct deos_transport_stats *st,
+                                uint8_t out[29])
+{
+    out[0] = (uint8_t)transport_id;
+    deos_put_u32_le(&out[1],  st->rx_frames);
+    deos_put_u32_le(&out[5],  st->tx_frames);
+    deos_put_u32_le(&out[9],  st->rx_bytes);
+    deos_put_u32_le(&out[13], st->tx_bytes);
+    deos_put_u32_le(&out[17], st->dropped_no_route);
+    deos_put_u32_le(&out[21], st->dropped_queue_full);
+    deos_put_u32_le(&out[25], st->crc_errors);
+}
+
+static void send_net_stats_frame(deos_node_id_t source_node,
+                                 deos_node_id_t destination,
+                                 deos_transport_t transport_id,
+                                 const struct deos_transport_stats *st)
+{
+    uint8_t payload[30];
+    payload[0] = (uint8_t)DEOS_RESULT_SUCCESS;
+    pack_net_stats_body(transport_id, st, &payload[1]);
+
+    int ret = deos_send_from_node(
+        source_node,
+        destination,
+        DEOS_PRIO_STATUS,
+        DEOS_CLASS_RESPONSE,
+        DEOS_SERVICE_DIAGNOSTIC,
+        DEOS_CMD_DIAG_GET_NET_STATS,
+        payload,
+        sizeof(payload));
+    if (ret != 0) {
+        LOG_WRN("Failed to send GET_NET_STATS response (trp=0x%02X) to 0x%02X: %d",
+                transport_id, destination, ret);
+    }
+}
+
+static void net_stats_transfer_work_handler(struct k_work *work)
+{
+    ARG_UNUSED(work);
+
+    deos_node_id_t src = DEOS_NODE_INVALID;
+    deos_node_id_t dst = DEOS_NODE_INVALID;
+    uint8_t trp_idx = DEOS_TRANSPORT_COUNT;
+
+    k_mutex_lock(&net_stats_xfer.lock, K_FOREVER);
+    if (!net_stats_xfer.active) {
+        k_mutex_unlock(&net_stats_xfer.lock);
+        return;
+    }
+    src = net_stats_xfer.source_node;
+    dst = net_stats_xfer.destination;
+    trp_idx = net_stats_xfer.next_transport;
+    if (trp_idx < DEOS_TRANSPORT_COUNT) {
+        net_stats_xfer.next_transport++;
+    } else {
+        net_stats_xfer.active = false;
+    }
+    k_mutex_unlock(&net_stats_xfer.lock);
+
+    if (trp_idx < DEOS_TRANSPORT_COUNT) {
+        struct deos_transport_stats snap = {0};
+        (void)deos_net_stats_get((deos_transport_t)trp_idx, &snap);
+        send_net_stats_frame(src, dst, (deos_transport_t)trp_idx, &snap);
+        k_work_schedule(&net_stats_xfer.work, K_MSEC(20));
+    } else {
+        struct deos_transport_stats empty = {0};
+        send_net_stats_frame(src, dst, DEOS_TRANSPORT_UNKNOWN, &empty);
+    }
+}
+
+int deos_net_stats_init(void)
+{
+    deos_net_stats_reset_all();
+    k_mutex_init(&net_stats_xfer.lock);
+    net_stats_xfer.active = false;
+    net_stats_xfer.source_node = DEOS_NODE_INVALID;
+    net_stats_xfer.destination = DEOS_NODE_INVALID;
+    net_stats_xfer.next_transport = DEOS_TRANSPORT_CAN_FD;
+    k_work_init_delayable(&net_stats_xfer.work, net_stats_transfer_work_handler);
+    LOG_DBG("Network statistics engine initialized (%d transports)", DEOS_TRANSPORT_COUNT);
+    return 0;
+}
+
+void deos_net_stats_record_rx(deos_transport_t transport, uint32_t bytes)
+{
+    if (transport >= DEOS_TRANSPORT_COUNT) {
+        return;
+    }
+    atomic_inc(&net_stats_tbl[transport].rx_frames);
+    if (bytes > 0U) {
+        atomic_add(&net_stats_tbl[transport].rx_bytes, (atomic_val_t)bytes);
+    }
+}
+
+void deos_net_stats_record_tx(deos_transport_t transport, uint32_t bytes)
+{
+    if (transport >= DEOS_TRANSPORT_COUNT) {
+        return;
+    }
+    atomic_inc(&net_stats_tbl[transport].tx_frames);
+    if (bytes > 0U) {
+        atomic_add(&net_stats_tbl[transport].tx_bytes, (atomic_val_t)bytes);
+    }
+}
+
+void deos_net_stats_record_drop_no_route(deos_transport_t transport)
+{
+    if (transport >= DEOS_TRANSPORT_COUNT) {
+        return;
+    }
+    atomic_inc(&net_stats_tbl[transport].dropped_no_route);
+}
+
+void deos_net_stats_record_drop_queue_full(deos_transport_t transport)
+{
+    if (transport >= DEOS_TRANSPORT_COUNT) {
+        return;
+    }
+    atomic_inc(&net_stats_tbl[transport].dropped_queue_full);
+}
+
+void deos_net_stats_record_crc_error(deos_transport_t transport)
+{
+    if (transport >= DEOS_TRANSPORT_COUNT) {
+        return;
+    }
+    atomic_inc(&net_stats_tbl[transport].crc_errors);
+}
+
+int deos_net_stats_get(deos_transport_t transport, struct deos_transport_stats *out)
+{
+    if (transport >= DEOS_TRANSPORT_COUNT || !out) {
+        return -EINVAL;
+    }
+
+    out->rx_frames          = (uint32_t)atomic_get(&net_stats_tbl[transport].rx_frames);
+    out->tx_frames          = (uint32_t)atomic_get(&net_stats_tbl[transport].tx_frames);
+    out->rx_bytes           = (uint32_t)atomic_get(&net_stats_tbl[transport].rx_bytes);
+    out->tx_bytes           = (uint32_t)atomic_get(&net_stats_tbl[transport].tx_bytes);
+    out->dropped_no_route   = (uint32_t)atomic_get(&net_stats_tbl[transport].dropped_no_route);
+    out->dropped_queue_full = (uint32_t)atomic_get(&net_stats_tbl[transport].dropped_queue_full);
+    out->crc_errors         = (uint32_t)atomic_get(&net_stats_tbl[transport].crc_errors);
+    return 0;
+}
+
+void deos_net_stats_reset(deos_transport_t transport)
+{
+    if (transport >= DEOS_TRANSPORT_COUNT) {
+        return;
+    }
+    atomic_set(&net_stats_tbl[transport].rx_frames, 0);
+    atomic_set(&net_stats_tbl[transport].tx_frames, 0);
+    atomic_set(&net_stats_tbl[transport].rx_bytes, 0);
+    atomic_set(&net_stats_tbl[transport].tx_bytes, 0);
+    atomic_set(&net_stats_tbl[transport].dropped_no_route, 0);
+    atomic_set(&net_stats_tbl[transport].dropped_queue_full, 0);
+    atomic_set(&net_stats_tbl[transport].crc_errors, 0);
+}
+
+void deos_net_stats_reset_all(void)
+{
+    for (int i = 0; i < DEOS_TRANSPORT_COUNT; i++) {
+        deos_net_stats_reset((deos_transport_t)i);
+    }
+}
+
+void deos_net_stats_handle_get(const deos_message_t *msg)
+{
+    if (!msg) {
+        return;
+    }
+
+    if (msg->destination == DEOS_NODE_GLOBAL_BROADCAST ||
+        msg->destination == DEOS_NODE_CAN_BROADCAST) {
+        LOG_WRN("Broadcast GET_NET_STATS from 0x%02X ignored", msg->source);
+        return;
+    }
+
+    if (!deos_is_local_node(msg->destination)) {
+        return;
+    }
+
+    if (msg->payload_len > 1U) {
+        deos_send_response(msg, DEOS_RESULT_INVALID_PARAMETER, NULL, 0);
+        return;
+    }
+
+    /* Single-transport query: 1 byte transport_id (0..DEOS_TRANSPORT_COUNT-1) */
+    if (msg->payload_len == 1U && msg->payload[0] != (uint8_t)DEOS_TRANSPORT_UNKNOWN) {
+        deos_transport_t trp = (deos_transport_t)msg->payload[0];
+        if (trp >= DEOS_TRANSPORT_COUNT) {
+            deos_send_response(msg, DEOS_RESULT_OUT_OF_RANGE, NULL, 0);
+            return;
+        }
+        struct deos_transport_stats snap = {0};
+        (void)deos_net_stats_get(trp, &snap);
+        uint8_t body[29];
+        pack_net_stats_body(trp, &snap, body);
+        (void)deos_send_response(msg, DEOS_RESULT_SUCCESS, body, sizeof(body));
+        return;
+    }
+
+    /* All physical transports query (0 B or 0xFF): non-blocking paced list + 0xFF sentinel */
+    k_mutex_lock(&net_stats_xfer.lock, K_FOREVER);
+    if (net_stats_xfer.active) {
+        k_mutex_unlock(&net_stats_xfer.lock);
+        deos_send_response(msg, DEOS_RESULT_BUSY, NULL, 0);
+        return;
+    }
+    net_stats_xfer.active = true;
+    net_stats_xfer.source_node = msg->destination;
+    net_stats_xfer.destination = msg->source;
+    net_stats_xfer.next_transport = (uint8_t)DEOS_TRANSPORT_CAN_FD;
+    k_work_schedule(&net_stats_xfer.work, K_NO_WAIT);
+    k_mutex_unlock(&net_stats_xfer.lock);
+}

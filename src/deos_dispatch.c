@@ -193,6 +193,9 @@ int deos_dispatch_local(const deos_message_t *msg)
         } else if (msg->message_class == DEOS_CLASS_COMMAND && msg->command == DEOS_CMD_DIAG_CLEAR_FAULTS) {
             deos_fault_handle_clear_faults(msg);
             return 0;
+        } else if (msg->message_class == DEOS_CLASS_REQUEST && msg->command == DEOS_CMD_DIAG_GET_NET_STATS) {
+            deos_net_stats_handle_get(msg);
+            return 0;
         }
     }
 
@@ -224,6 +227,12 @@ void deos_dispatch(const deos_message_t *msg, deos_transport_t incoming_transpor
         return;
     }
 
+    const uint32_t frame_bytes = (uint32_t)DEOS_UNIVERSAL_HEADER_SIZE + msg->payload_len;
+    if (incoming_transport != DEOS_TRANSPORT_LOCAL &&
+        incoming_transport < DEOS_TRANSPORT_COUNT) {
+        deos_net_stats_record_rx(incoming_transport, frame_bytes);
+    }
+
     const struct deos_config *config = deos_get_config();
     if (config && config->router_enabled) {
         deos_route_message(msg, incoming_transport);
@@ -240,14 +249,21 @@ void deos_dispatch(const deos_message_t *msg, deos_transport_t incoming_transpor
                 deos_dispatch_local(msg);
                 deos_transport_tx_fn_t can_tx = deos_router_get_transport(DEOS_TRANSPORT_CAN_FD);
                 if (can_tx) {
-                    can_tx(msg);
+                    if (can_tx(msg) == 0) {
+                        deos_net_stats_record_tx(DEOS_TRANSPORT_CAN_FD, frame_bytes);
+                    }
+                } else {
+                    deos_net_stats_record_drop_no_route(DEOS_TRANSPORT_CAN_FD);
                 }
             } else {
                 /* Unicast to external node: transmit via CAN-FD */
                 deos_transport_tx_fn_t can_tx = deos_router_get_transport(DEOS_TRANSPORT_CAN_FD);
                 if (can_tx) {
-                    can_tx(msg);
+                    if (can_tx(msg) == 0) {
+                        deos_net_stats_record_tx(DEOS_TRANSPORT_CAN_FD, frame_bytes);
+                    }
                 } else {
+                    deos_net_stats_record_drop_no_route(DEOS_TRANSPORT_CAN_FD);
                     LOG_WRN("Endpoint drop: No CAN transport registered to send to 0x%02X", msg->destination);
                 }
             }
@@ -303,6 +319,7 @@ int deos_feed_frame(const uint8_t *frame_data, size_t frame_len, deos_transport_
     int ret = deos_frame_decode(frame_data, frame_len, &msg);
     if (ret != 0) {
         LOG_WRN("DEOS RX Error: Corrupt frame (%d) via %s", ret, deos_transport_name(transport));
+        deos_net_stats_record_crc_error(transport);
         deos_fault_raise(DEOS_FAULT_FRAME_DECODE_FAILED, DEOS_FAULT_SEVERITY_WARNING);
         return ret;
     }

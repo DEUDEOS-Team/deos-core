@@ -75,6 +75,8 @@ void deos_subscription_process(void);
 void deos_handle_ping(const deos_message_t *msg);
 void deos_handle_pong(const deos_message_t *msg);
 void deos_handle_get_node_info(const deos_message_t *msg);
+int deos_net_stats_init(void);
+void deos_net_stats_handle_get(const deos_message_t *msg);
 
 /*
  * Router (deos_router.c)

@@ -154,6 +154,9 @@ static void transmit_to_transport(deos_transport_t target,
     return;
   }
   int tx_rc = transport_tx_registry[target](msg);
+  if (tx_rc == 0) {
+    deos_net_stats_record_tx(target, (uint32_t)DEOS_UNIVERSAL_HEADER_SIZE + msg->payload_len);
+  }
   /* Best-effort diagnostic mirror transport must never raise emergency TX faults */
   if (tx_rc != 0 && msg->priority == DEOS_PRIO_EMERGENCY && target != mirror_transport) {
     LOG_ERR("[ROUTER !! EMERGENCY TX FAILED] src=0x%02X dst=0x%02X trp=%s rc=%d",
@@ -173,7 +176,10 @@ static void mirror_if_needed(const deos_message_t *msg,
       transport_tx_registry[mirror_transport] == NULL) {
     return;
   }
-  (void)transport_tx_registry[mirror_transport](msg);
+  if (transport_tx_registry[mirror_transport](msg) == 0) {
+    deos_net_stats_record_tx(mirror_transport,
+                             (uint32_t)DEOS_UNIVERSAL_HEADER_SIZE + msg->payload_len);
+  }
 }
 
 void deos_router_set_lookup_fn(deos_router_lookup_fn_t lookup_fn) {
@@ -291,6 +297,7 @@ void deos_route_message(const deos_message_t *msg,
             "Uygulama rota politikasi (c_routing_policy) tanimlamamis!",
             deos_node_name(msg->source), msg->source,
             deos_node_name(msg->destination), msg->destination);
+    deos_net_stats_record_drop_no_route(incoming_transport);
     deos_fault_raise(DEOS_FAULT_ROUTER_NO_POLICY, DEOS_FAULT_SEVERITY_ERROR);
     return;
   }
@@ -440,6 +447,7 @@ void deos_route_message(const deos_message_t *msg,
               deos_transport_name(target_transport), target_transport,
               deos_command_name(msg->service, msg->command), msg->command);
       mirror_if_needed(msg, incoming_transport, false);
+      deos_net_stats_record_drop_no_route(incoming_transport);
       if (target_transport == DEOS_TRANSPORT_UNKNOWN || target_transport >= DEOS_TRANSPORT_COUNT) {
           deos_fault_raise(DEOS_FAULT_ROUTER_UNMAPPED_ROUTE, DEOS_FAULT_SEVERITY_WARNING);
       } else {
