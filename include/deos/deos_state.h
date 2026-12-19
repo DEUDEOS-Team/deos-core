@@ -10,8 +10,9 @@
 extern "C" {
 #endif
 
-#define DEOS_STATE_MAX_ALLOWED_SOURCES 8
-#define DEOS_STATE_MAX_SAFE_SOURCES    4
+#define DEOS_STATE_MAX_ALLOWED_SOURCES   8
+#define DEOS_STATE_MAX_SAFE_SOURCES      4
+#define DEOS_STATE_MAX_EMERGENCY_TARGETS 12
 
 /**
  * @brief Application-specific transition guard callback.
@@ -152,6 +153,18 @@ int deos_state_clear_safe_sources(void);
  * @brief Clear all additional DEOS_STATE_SAFE source entries for a specific local node.
  */
 int deos_state_clear_safe_sources_for_node(deos_node_id_t local_node);
+
+/**
+ * @brief Register a vehicle peer node to receive direct DEOS_PRIO_EMERGENCY
+ *        unicast SET_STATE(FAULT/SAFE) escalation when this endpoint raises a
+ *        CRITICAL fault. If no targets are registered, falls back to MAIN_STM32.
+ */
+int deos_state_add_emergency_target(deos_node_id_t target_node);
+
+/**
+ * @brief Clear all registered direct emergency escalation targets.
+ */
+int deos_state_clear_emergency_targets(void);
 
 /**
  * @brief Check whether source_node is authorized to request requested_state on local_node.

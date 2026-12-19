@@ -23,8 +23,10 @@ struct deos_state_node_ctx {
 };
 
 static struct deos_state_node_ctx state_ctxs[DEOS_MAX_LOCAL_NODES];
-static struct k_mutex state_lock;      /* Protects allowlist and callback metadata */
-static struct k_mutex transition_lock; /* Serializes state decision, commit, and broadcasts */
+static deos_node_id_t emergency_targets[DEOS_STATE_MAX_EMERGENCY_TARGETS];
+static uint8_t emergency_target_count = 0;
+static struct k_mutex state_lock;      /* Protects allowlist, targets, and callback metadata */
+static struct k_mutex transition_lock; /* Serializes state decision, commit, and escalation */
 
 static bool is_valid_state(deos_state_t s)
 {
@@ -92,6 +94,8 @@ int deos_state_init(void)
     k_mutex_init(&state_lock);
     k_mutex_init(&transition_lock);
     memset(state_ctxs, 0, sizeof(state_ctxs));
+    memset(emergency_targets, 0, sizeof(emergency_targets));
+    emergency_target_count = 0;
     for (int i = 0; i < DEOS_MAX_LOCAL_NODES; i++) {
         atomic_set(&state_ctxs[i].state, (atomic_val_t)DEOS_STATE_INIT);
         atomic_set(&state_ctxs[i].estop_active, 0);
@@ -253,6 +257,40 @@ int deos_state_clear_safe_sources(void)
         return -ENODEV;
     }
     return deos_state_clear_safe_sources_for_node(cfg->node_id);
+}
+
+int deos_state_add_emergency_target(deos_node_id_t target_node)
+{
+    if (target_node == DEOS_NODE_INVALID || target_node >= (deos_node_id_t)0xFE) {
+        return -EINVAL;
+    }
+
+    k_mutex_lock(&state_lock, K_FOREVER);
+
+    for (uint8_t i = 0U; i < emergency_target_count; i++) {
+        if (emergency_targets[i] == target_node) {
+            k_mutex_unlock(&state_lock);
+            return 0;
+        }
+    }
+
+    if (emergency_target_count >= DEOS_STATE_MAX_EMERGENCY_TARGETS) {
+        k_mutex_unlock(&state_lock);
+        return -ENOSPC;
+    }
+
+    emergency_targets[emergency_target_count++] = target_node;
+    k_mutex_unlock(&state_lock);
+    return 0;
+}
+
+int deos_state_clear_emergency_targets(void)
+{
+    k_mutex_lock(&state_lock, K_FOREVER);
+    emergency_target_count = 0;
+    memset(emergency_targets, 0, sizeof(emergency_targets));
+    k_mutex_unlock(&state_lock);
+    return 0;
 }
 
 bool deos_state_is_source_allowed(deos_node_id_t local_node,
@@ -565,10 +603,11 @@ void deos_state_on_critical_fault(deos_node_id_t local_node, uint16_t fault_id)
      * Unicast-only propagation:
      *   - On MAIN_STM32 (router): transitioning primary node triggers MainApp's
      *     on_change callback, which fans out PRIO_EMERGENCY unicast SET_STATE
-     *     to all vehicle ECUs and external peers.
-     *   - On endpoint ECUs: after transitioning locally, notify MAIN_STM32 via
-     *     a single PRIO_EMERGENCY unicast SET_STATE(target) so Main escalates
-     *     and fans out to the rest of the vehicle.
+     *     to all vehicle safety nodes and external peers.
+     *   - On endpoint ECUs: after transitioning locally, fan out PRIO_EMERGENCY
+     *     unicast SET_STATE(target) directly to all registered vehicle emergency
+     *     targets (from vehicle/topology.h; fallback MAIN_STM32 if unconfigured),
+     *     eliminating single-point-of-failure dependency on MAIN_STM32.
      */
     deos_state_t target = (fault_id == DEOS_FAULT_ESTOP_TRIGGERED)
                               ? DEOS_STATE_SAFE
@@ -587,14 +626,41 @@ void deos_state_on_critical_fault(deos_node_id_t local_node, uint16_t fault_id)
     bool changed = false;
     int rc = apply_state_transition(state_node, target, local_node, true, &changed);
     if (rc == 0 && changed && state_node != DEOS_NODE_MAIN_STM32) {
+        deos_node_id_t targets[DEOS_STATE_MAX_EMERGENCY_TARGETS];
+        uint8_t target_count = 0;
+
+        k_mutex_lock(&state_lock, K_FOREVER);
+        target_count = emergency_target_count;
+        if (target_count > 0U) {
+            memcpy(targets, emergency_targets, target_count * sizeof(deos_node_id_t));
+        }
+        k_mutex_unlock(&state_lock);
+
+        if (target_count == 0U) {
+            targets[0] = DEOS_NODE_MAIN_STM32;
+            target_count = 1U;
+        }
+
         uint8_t st_byte = (uint8_t)target;
-        int send_rc = deos_send_from_node(local_node, DEOS_NODE_MAIN_STM32,
-                                          DEOS_PRIO_EMERGENCY, DEOS_CLASS_COMMAND,
-                                          DEOS_SERVICE_SYSTEM, DEOS_CMD_SYSTEM_SET_STATE,
-                                          &st_byte, sizeof(st_byte));
-        if (send_rc != 0) {
-            LOG_ERR("Failed to send emergency %s from %s to MAIN_STM32: %d",
-                    deos_state_name(target), deos_node_name(local_node), send_rc);
+        for (uint8_t i = 0U; i < target_count; i++) {
+            deos_node_id_t dst = targets[i];
+            if (dst == DEOS_NODE_INVALID || dst >= (deos_node_id_t)0xFE ||
+                dst == local_node || dst == state_node) {
+                continue;
+            }
+            if (deos_is_local_node(dst)) {
+                apply_state_transition(dst, target, local_node, true, NULL);
+                continue;
+            }
+            int send_rc = deos_send_from_node(local_node, dst,
+                                              DEOS_PRIO_EMERGENCY, DEOS_CLASS_COMMAND,
+                                              DEOS_SERVICE_SYSTEM, DEOS_CMD_SYSTEM_SET_STATE,
+                                              &st_byte, sizeof(st_byte));
+            if (send_rc != 0) {
+                LOG_ERR("Failed to send emergency %s from %s to %s (0x%02X): %d",
+                        deos_state_name(target), deos_node_name(local_node),
+                        deos_node_name(dst), dst, send_rc);
+            }
         }
     }
 

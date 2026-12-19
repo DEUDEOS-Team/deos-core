@@ -4,7 +4,9 @@
 #include "deos_internal.h"
 #include <zephyr/logging/log.h>
 #include <zephyr/kernel.h>
+#include <zephyr/sys/atomic.h>
 #include <errno.h>
+#include <string.h>
 
 LOG_MODULE_REGISTER(deos_fault, LOG_LEVEL_INF);
 
@@ -28,6 +30,84 @@ struct deos_fault_context {
 };
 
 static struct deos_fault_context fault_contexts[DEOS_MAX_LOCAL_NODES];
+static struct k_mutex event_targets_lock;
+static deos_node_id_t event_targets[DEOS_FAULT_MAX_EVENT_TARGETS];
+static uint8_t event_target_count = 0;
+static atomic_t fault_event_in_flight = ATOMIC_INIT(0);
+
+static bool is_transport_tx_self_fault(uint16_t fault_id)
+{
+    switch (fault_id) {
+    case DEOS_FAULT_CAN_TX_QUEUE_FULL:
+    case DEOS_FAULT_CAN_TX_SEND_FAILED:
+    case DEOS_FAULT_CAN_EMERG_TX_QUEUE_FULL:
+    case DEOS_FAULT_CAN_BUS_OFF:
+    case DEOS_FAULT_LORA_TX_QUEUE_FULL:
+    case DEOS_FAULT_LORA_UART_HW_ERR:
+    case DEOS_FAULT_ETH_TX_QUEUE_FULL:
+    case DEOS_FAULT_ETH_TX_SEND_FAILED:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static void encode_fault_record(const deos_fault_record_t *record, uint8_t payload[10])
+{
+    deos_put_u16_le(&payload[0], record->fault_id);
+    payload[2] = record->severity;
+    payload[3] = record->state;
+    deos_put_u16_le(&payload[4], record->occurrence_count);
+    deos_put_u32_le(&payload[6], record->last_occurrence_ms);
+}
+
+static void emit_fault_event(deos_node_id_t source_node, const deos_fault_record_t *record)
+{
+    if (!record || !deos_is_started() || is_transport_tx_self_fault(record->fault_id)) {
+        return;
+    }
+
+    if (!atomic_cas(&fault_event_in_flight, 0, 1)) {
+        return;
+    }
+
+    deos_node_id_t targets[DEOS_FAULT_MAX_EVENT_TARGETS];
+    uint8_t count = 0;
+
+    k_mutex_lock(&event_targets_lock, K_FOREVER);
+    count = event_target_count;
+    if (count > 0U) {
+        memcpy(targets, event_targets, count * sizeof(deos_node_id_t));
+    }
+    k_mutex_unlock(&event_targets_lock);
+
+    if (count > 0U) {
+        uint8_t payload[10] = {0};
+        encode_fault_record(record, payload);
+
+        deos_priority_t prio = (record->severity == DEOS_FAULT_SEVERITY_CRITICAL)
+                                   ? DEOS_PRIO_EMERGENCY
+                                   : DEOS_PRIO_STATUS;
+
+        for (uint8_t i = 0U; i < count; i++) {
+            deos_node_id_t dst = targets[i];
+            if (dst == DEOS_NODE_INVALID || dst >= (deos_node_id_t)0xFE || dst == source_node) {
+                continue;
+            }
+            int ret = deos_send_from_node(source_node, dst, prio,
+                                          DEOS_CLASS_EVENT,
+                                          DEOS_SERVICE_DIAGNOSTIC,
+                                          DEOS_CMD_DIAG_FAULT_EVENT,
+                                          payload, sizeof(payload));
+            if (ret != 0) {
+                LOG_WRN("Failed to push FAULT_EVENT (0x%04X) from 0x%02X to 0x%02X: %d",
+                        record->fault_id, source_node, dst, ret);
+            }
+        }
+    }
+
+    atomic_set(&fault_event_in_flight, 0);
+}
 
 static struct deos_fault_context *get_fault_context(deos_node_id_t node_id)
 {
@@ -44,12 +124,7 @@ static struct deos_fault_context *get_fault_context(deos_node_id_t node_id)
 static void send_fault_response(const deos_fault_record_t *record, deos_node_id_t source_node, deos_node_id_t destination)
 {
     uint8_t payload[10] = {0};
-
-    deos_put_u16_le(&payload[0], record->fault_id);
-    payload[2] = record->severity;
-    payload[3] = record->state;
-    deos_put_u16_le(&payload[4], record->occurrence_count);
-    deos_put_u32_le(&payload[6], record->last_occurrence_ms);
+    encode_fault_record(record, payload);
 
     int ret = deos_send_from_node(
         source_node,
@@ -118,6 +193,11 @@ static void fault_transfer_work_handler(struct k_work *work)
 
 int deos_fault_init(void)
 {
+    k_mutex_init(&event_targets_lock);
+    event_target_count = 0;
+    memset(event_targets, 0, sizeof(event_targets));
+    atomic_set(&fault_event_in_flight, 0);
+
     for (int i = 0; i < DEOS_MAX_LOCAL_NODES; i++) {
         k_mutex_init(&fault_contexts[i].mutex);
         for (int j = 0; j < DEOS_MAX_FAULT_RECORDS; j++) {
@@ -128,6 +208,40 @@ int deos_fault_init(void)
     }
 
     LOG_DBG("Fault management initialized for multiple nodes");
+    return 0;
+}
+
+int deos_fault_add_event_target(deos_node_id_t target_node)
+{
+    if (target_node == DEOS_NODE_INVALID || target_node >= (deos_node_id_t)0xFE) {
+        return -EINVAL;
+    }
+
+    k_mutex_lock(&event_targets_lock, K_FOREVER);
+
+    for (uint8_t i = 0U; i < event_target_count; i++) {
+        if (event_targets[i] == target_node) {
+            k_mutex_unlock(&event_targets_lock);
+            return 0;
+        }
+    }
+
+    if (event_target_count >= DEOS_FAULT_MAX_EVENT_TARGETS) {
+        k_mutex_unlock(&event_targets_lock);
+        return -ENOSPC;
+    }
+
+    event_targets[event_target_count++] = target_node;
+    k_mutex_unlock(&event_targets_lock);
+    return 0;
+}
+
+int deos_fault_clear_event_targets(void)
+{
+    k_mutex_lock(&event_targets_lock, K_FOREVER);
+    event_target_count = 0;
+    memset(event_targets, 0, sizeof(event_targets));
+    k_mutex_unlock(&event_targets_lock);
     return 0;
 }
 
@@ -146,16 +260,29 @@ int deos_fault_raise_for_node(deos_node_id_t local_node, uint16_t fault_id, deos
 
     int free_slot = -1;
     bool found = false;
+    bool should_emit_event = false;
+    deos_fault_record_t event_rec = {0};
     uint32_t now = k_uptime_get_32();
 
     for (int i = 0; i < DEOS_MAX_FAULT_RECORDS; i++) {
         if (ctx->fault_table[i].fault_id == fault_id) {
-            ctx->fault_table[i].state = DEOS_FAULT_STATE_ACTIVE;
+            uint8_t prev_state = ctx->fault_table[i].state;
+            uint8_t prev_sev = ctx->fault_table[i].severity;
+
+            if (prev_state != DEOS_FAULT_STATE_LATCHED) {
+                ctx->fault_table[i].state = DEOS_FAULT_STATE_ACTIVE;
+            }
             ctx->fault_table[i].severity = severity;
             if (ctx->fault_table[i].occurrence_count < UINT16_MAX) {
                 ctx->fault_table[i].occurrence_count++;
             }
             ctx->fault_table[i].last_occurrence_ms = now;
+
+            if (severity >= DEOS_FAULT_SEVERITY_ERROR &&
+                (prev_state == DEOS_FAULT_STATE_INACTIVE || severity > prev_sev)) {
+                should_emit_event = true;
+                event_rec = ctx->fault_table[i];
+            }
             found = true;
             break;
         } else if (ctx->fault_table[i].fault_id == DEOS_FAULT_ID_END_OF_LIST && free_slot == -1) {
@@ -173,6 +300,11 @@ int deos_fault_raise_for_node(deos_node_id_t local_node, uint16_t fault_id, deos
         ctx->fault_table[free_slot].severity = severity;
         ctx->fault_table[free_slot].occurrence_count = 1;
         ctx->fault_table[free_slot].last_occurrence_ms = now;
+
+        if (severity >= DEOS_FAULT_SEVERITY_ERROR) {
+            should_emit_event = true;
+            event_rec = ctx->fault_table[free_slot];
+        }
     }
 
     k_mutex_unlock(&ctx->mutex);
@@ -186,9 +318,14 @@ int deos_fault_raise_for_node(deos_node_id_t local_node, uint16_t fault_id, deos
                 deos_fault_severity_name(severity));
     }
 
-    /* Deadlock guard: trigger state transition & emergency broadcast ONLY after unlocking */
+    /* Deadlock guard: trigger state transition & emergency escalation ONLY after unlocking */
     if (severity == DEOS_FAULT_SEVERITY_CRITICAL) {
         deos_state_on_critical_fault(local_node, fault_id);
+    }
+
+    /* Push edge-triggered ERROR/CRITICAL FAULT_EVENT after safety state transition */
+    if (should_emit_event) {
+        emit_fault_event(local_node, &event_rec);
     }
     return 0;
 }
