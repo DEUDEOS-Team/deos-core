@@ -26,6 +26,10 @@ int deos_send_from_node(
         return -EPERM; /* Prevent spoofing */
     }
 
+    if (destination == DEOS_NODE_INVALID || destination >= (deos_node_id_t)0xFE) {
+        return -EINVAL; /* Unicast-only: reserved/invalid destination rejected */
+    }
+
     if (payload_len > DEOS_MAX_PAYLOAD_LEN) {
         return -EMSGSIZE;
     }
@@ -106,7 +110,7 @@ int deos_send_response(
     }
 
     deos_node_id_t source = original->destination;
-    if (source == DEOS_NODE_GLOBAL_BROADCAST || source == DEOS_NODE_CAN_BROADCAST) {
+    if (!deos_is_local_node(source)) {
         source = config->node_id;
     }
 

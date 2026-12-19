@@ -237,24 +237,12 @@ void deos_dispatch(const deos_message_t *msg, deos_transport_t incoming_transpor
     if (config && config->router_enabled) {
         deos_route_message(msg, incoming_transport);
     } else {
-        /* Non-router endpoint node: */
+        /* Non-router endpoint node (strictly unicast): */
         if (incoming_transport == DEOS_TRANSPORT_LOCAL) {
             /* Outbound message originating locally */
             if (deos_is_local_node(msg->destination)) {
                 /* Target is a local hosted node on this board */
                 deos_dispatch_local(msg);
-            } else if (msg->destination == DEOS_NODE_GLOBAL_BROADCAST || 
-                       msg->destination == DEOS_NODE_CAN_BROADCAST) {
-                /* Broadcast: deliver to local node AND transmit via physical CAN bus */
-                deos_dispatch_local(msg);
-                deos_transport_tx_fn_t can_tx = deos_router_get_transport(DEOS_TRANSPORT_CAN_FD);
-                if (can_tx) {
-                    if (can_tx(msg) == 0) {
-                        deos_net_stats_record_tx(DEOS_TRANSPORT_CAN_FD, frame_bytes);
-                    }
-                } else {
-                    deos_net_stats_record_drop_no_route(DEOS_TRANSPORT_CAN_FD);
-                }
             } else {
                 /* Unicast to external node: transmit via CAN-FD */
                 deos_transport_tx_fn_t can_tx = deos_router_get_transport(DEOS_TRANSPORT_CAN_FD);
@@ -269,9 +257,7 @@ void deos_dispatch(const deos_message_t *msg, deos_transport_t incoming_transpor
             }
         } else {
             /* Inbound message arriving from physical transport (CAN-FD) */
-            if (deos_is_local_node(msg->destination) || 
-                msg->destination == DEOS_NODE_GLOBAL_BROADCAST || 
-                msg->destination == DEOS_NODE_CAN_BROADCAST) {
+            if (deos_is_local_node(msg->destination)) {
                 deos_dispatch_local(msg);
             }
         }

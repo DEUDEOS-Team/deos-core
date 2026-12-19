@@ -133,9 +133,7 @@ int deos_get_local_node_state(deos_node_id_t node_id, deos_state_t *state)
 
 int deos_state_allow_source_for_node(deos_node_id_t local_node, deos_node_id_t source_node)
 {
-    if (source_node == DEOS_NODE_INVALID ||
-        source_node == DEOS_NODE_CAN_BROADCAST ||
-        source_node == DEOS_NODE_GLOBAL_BROADCAST) {
+    if (source_node == DEOS_NODE_INVALID || source_node >= (deos_node_id_t)0xFE) {
         return -EINVAL;
     }
 
@@ -197,9 +195,7 @@ int deos_state_clear_allowed_sources(void)
 
 int deos_state_allow_safe_source_for_node(deos_node_id_t local_node, deos_node_id_t source_node)
 {
-    if (source_node == DEOS_NODE_INVALID ||
-        source_node == DEOS_NODE_CAN_BROADCAST ||
-        source_node == DEOS_NODE_GLOBAL_BROADCAST) {
+    if (source_node == DEOS_NODE_INVALID || source_node >= (deos_node_id_t)0xFE) {
         return -EINVAL;
     }
 
@@ -364,7 +360,6 @@ int deos_state_set_callbacks(deos_state_validate_fn_t on_validate,
 static int apply_state_transition(deos_node_id_t local_node,
                                   deos_state_t new_state,
                                   deos_node_id_t requester,
-                                  bool from_global_broadcast,
                                   bool bypass_validate,
                                   bool *out_changed)
 {
@@ -471,7 +466,7 @@ static int apply_state_transition(deos_node_id_t local_node,
     }
 
     if (change_fn != NULL) {
-        change_fn(prev_state, new_state, requester, from_global_broadcast, cb_ctx);
+        change_fn(prev_state, new_state, requester, cb_ctx);
     }
 
     k_mutex_unlock(&transition_lock);
@@ -480,7 +475,7 @@ static int apply_state_transition(deos_node_id_t local_node,
 
 int deos_state_set_for_node(deos_node_id_t local_node, deos_state_t new_state)
 {
-    return apply_state_transition(local_node, new_state, local_node, false, false, NULL);
+    return apply_state_transition(local_node, new_state, local_node, false, NULL);
 }
 
 int deos_state_set(deos_state_t new_state)
@@ -567,9 +562,13 @@ void deos_state_on_critical_fault(deos_node_id_t local_node, uint16_t fault_id)
 {
     /*
      * E-STOP maps to SAFE; all other CRITICAL hardware/subsystem faults map to FAULT.
-     * Spam guard: only emit GLOBAL_BROADCAST when transitioning INTO the emergency state.
-     * Hold transition_lock across both the transition and its emergency broadcast so
-     * normal broadcasts cannot interleave after an emergency transition.
+     * Unicast-only propagation:
+     *   - On MAIN_STM32 (router): transitioning primary node triggers MainApp's
+     *     on_change callback, which fans out PRIO_EMERGENCY unicast SET_STATE
+     *     to all vehicle ECUs and external peers.
+     *   - On endpoint ECUs: after transitioning locally, notify MAIN_STM32 via
+     *     a single PRIO_EMERGENCY unicast SET_STATE(target) so Main escalates
+     *     and fans out to the rest of the vehicle.
      */
     deos_state_t target = (fault_id == DEOS_FAULT_ESTOP_TRIGGERED)
                               ? DEOS_STATE_SAFE
@@ -581,24 +580,20 @@ void deos_state_on_critical_fault(deos_node_id_t local_node, uint16_t fault_id)
     const struct deos_config *cfg = deos_get_config();
     deos_node_id_t state_node = local_node;
     if (cfg && local_node != cfg->node_id) {
-        apply_state_transition(local_node, target, local_node, true, true, NULL);
+        apply_state_transition(local_node, target, local_node, true, NULL);
         state_node = cfg->node_id;
     }
 
     bool changed = false;
-    /*
-     * Mark from_global_broadcast=true so the app's on_change callback does NOT
-     * emit a second duplicate broadcast; we send the single PRIO_EMERGENCY broadcast below.
-     */
-    int rc = apply_state_transition(state_node, target, local_node, true, true, &changed);
-    if (rc == 0 && changed) {
+    int rc = apply_state_transition(state_node, target, local_node, true, &changed);
+    if (rc == 0 && changed && state_node != DEOS_NODE_MAIN_STM32) {
         uint8_t st_byte = (uint8_t)target;
-        int send_rc = deos_send_from_node(local_node, DEOS_NODE_GLOBAL_BROADCAST,
+        int send_rc = deos_send_from_node(local_node, DEOS_NODE_MAIN_STM32,
                                           DEOS_PRIO_EMERGENCY, DEOS_CLASS_COMMAND,
                                           DEOS_SERVICE_SYSTEM, DEOS_CMD_SYSTEM_SET_STATE,
                                           &st_byte, sizeof(st_byte));
         if (send_rc != 0) {
-            LOG_ERR("Failed to broadcast emergency %s from %s: %d",
+            LOG_ERR("Failed to send emergency %s from %s to MAIN_STM32: %d",
                     deos_state_name(target), deos_node_name(local_node), send_rc);
         }
     }
@@ -608,11 +603,7 @@ void deos_state_on_critical_fault(deos_node_id_t local_node, uint16_t fault_id)
 
 void deos_state_handle_get_state(const deos_message_t *msg)
 {
-    if (!msg) {
-        return;
-    }
-    if (msg->destination == DEOS_NODE_GLOBAL_BROADCAST ||
-        msg->destination == DEOS_NODE_CAN_BROADCAST) {
+    if (!msg || !deos_is_local_node(msg->destination)) {
         return;
     }
 
@@ -631,92 +622,45 @@ int deos_state_handle_set_state(const deos_message_t *msg)
         return -EINVAL;
     }
 
-    bool is_broadcast = (msg->destination == DEOS_NODE_GLOBAL_BROADCAST ||
-                         msg->destination == DEOS_NODE_CAN_BROADCAST);
-    bool is_global_bcast = (msg->destination == DEOS_NODE_GLOBAL_BROADCAST);
+    if (!deos_is_local_node(msg->destination)) {
+        return -ENOENT;
+    }
 
     if (msg->payload_len != 1) {
         LOG_WRN("SET_STATE invalid payload len: %u (from %s)",
                 msg->payload_len, deos_node_name(msg->source));
-        if (!is_broadcast) {
-            deos_send_response(msg, DEOS_RESULT_INVALID_PARAMETER, NULL, 0);
-        }
+        deos_send_response(msg, DEOS_RESULT_INVALID_PARAMETER, NULL, 0);
         return -EINVAL;
     }
 
     deos_state_t req_state = (deos_state_t)msg->payload[0];
     if (!is_valid_state(req_state)) {
-        if (!is_broadcast) {
-            deos_send_response(msg, DEOS_RESULT_OUT_OF_RANGE, NULL, 0);
-        }
+        deos_send_response(msg, DEOS_RESULT_OUT_OF_RANGE, NULL, 0);
         return -EINVAL;
     }
 
-    deos_node_id_t targets[DEOS_MAX_LOCAL_NODES];
-    int target_count = 0;
+    deos_node_id_t local_node = msg->destination;
 
-    if (is_broadcast) {
-        target_count = deos_get_local_nodes(targets, DEOS_MAX_LOCAL_NODES);
-    } else if (deos_is_local_node(msg->destination)) {
-        targets[0] = msg->destination;
-        target_count = 1;
+    if (!deos_state_is_source_allowed(local_node, msg->source, req_state)) {
+        LOG_WRN("SET_STATE(%s) from unauthorized source %s rejected on %s",
+                deos_state_name(req_state), deos_node_name(msg->source),
+                deos_node_name(local_node));
+        deos_send_response(msg, DEOS_RESULT_NOT_ALLOWED, NULL, 0);
+        return -EACCES;
+    }
+
+    /* Emergency SAFE/FAULT bypasses normal app guard */
+    bool bypass = (req_state == DEOS_STATE_SAFE || req_state == DEOS_STATE_FAULT);
+    int rc = apply_state_transition(local_node, req_state, msg->source, bypass, NULL);
+
+    if (rc == 0) {
+        uint8_t cur_byte = (uint8_t)deos_state_get_for_node(local_node);
+        deos_send_response(msg, DEOS_RESULT_SUCCESS, &cur_byte, sizeof(cur_byte));
+    } else if (rc == -EINVAL) {
+        deos_send_response(msg, DEOS_RESULT_INVALID_PARAMETER, NULL, 0);
     } else {
-        return -ENOENT;
+        deos_send_response(msg, DEOS_RESULT_NOT_ALLOWED, NULL, 0);
     }
 
-    const struct deos_config *cfg = deos_get_config();
-    const deos_node_id_t primary_node = cfg ? cfg->node_id : DEOS_NODE_INVALID;
-    int primary_rc = 0;
-
-    for (int i = 0; i < target_count; i++) {
-        deos_node_id_t local_node = targets[i];
-
-        /* Ignore our own broadcast loopback */
-        if (is_broadcast && msg->source == local_node) {
-            continue;
-        }
-
-        if (!deos_state_is_source_allowed(local_node, msg->source, req_state)) {
-            LOG_WRN("SET_STATE(%s) from unauthorized source %s rejected on %s",
-                    deos_state_name(req_state), deos_node_name(msg->source),
-                    deos_node_name(local_node));
-            if (!is_broadcast) {
-                deos_send_response(msg, DEOS_RESULT_NOT_ALLOWED, NULL, 0);
-            }
-            if (local_node == primary_node) {
-                primary_rc = -EACCES;
-                if (is_broadcast) {
-                    /* Primary router node rejected broadcast: do not transition hosted nodes */
-                    break;
-                }
-            }
-            continue;
-        }
-
-        /* Emergency SAFE/FAULT bypasses normal app guard on broadcast */
-        bool bypass = (req_state == DEOS_STATE_SAFE || req_state == DEOS_STATE_FAULT);
-        int rc = apply_state_transition(local_node, req_state, msg->source,
-                                        is_global_bcast, bypass, NULL);
-
-        if (local_node == primary_node && rc != 0) {
-            primary_rc = rc;
-            if (is_broadcast) {
-                /* Primary router node rejected broadcast: stop applying to hosted nodes */
-                break;
-            }
-        }
-
-        if (!is_broadcast) {
-            if (rc == 0) {
-                uint8_t cur_byte = (uint8_t)deos_state_get_for_node(local_node);
-                deos_send_response(msg, DEOS_RESULT_SUCCESS, &cur_byte, sizeof(cur_byte));
-            } else if (rc == -EINVAL) {
-                deos_send_response(msg, DEOS_RESULT_INVALID_PARAMETER, NULL, 0);
-            } else {
-                deos_send_response(msg, DEOS_RESULT_NOT_ALLOWED, NULL, 0);
-            }
-        }
-    }
-
-    return primary_rc;
+    return rc;
 }

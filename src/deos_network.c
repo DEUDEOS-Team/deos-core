@@ -12,9 +12,9 @@ int deos_send_ping(
     deos_node_id_t destination,
     uint32_t ping_id)
 {
-    if (destination == DEOS_NODE_GLOBAL_BROADCAST || destination == DEOS_NODE_CAN_BROADCAST) {
-        LOG_ERR("Broadcast PING rejected");
-        return -EINVAL; /* Do not allow broadcast ping to avoid response storm */
+    if (destination == DEOS_NODE_INVALID || destination >= (deos_node_id_t)0xFE) {
+        LOG_ERR("Invalid PING destination 0x%02X rejected", destination);
+        return -EINVAL;
     }
 
     uint8_t payload[4];
@@ -37,12 +37,16 @@ int deos_send_heartbeat_from_node(deos_node_id_t source_node, deos_state_t curre
         return -EPERM;
     }
 
+    if (source_node == DEOS_NODE_MAIN_STM32) {
+        return 0; /* Main node does not send boot heartbeats to itself */
+    }
+
     struct deos_heartbeat_payload payload;
     payload.current_state = current_state;
 
     return deos_send_from_node(
         source_node,
-        DEOS_NODE_CAN_BROADCAST,
+        DEOS_NODE_MAIN_STM32,
         DEOS_PRIO_NETWORK,
         DEOS_CLASS_NETWORK,
         DEOS_SERVICE_SYSTEM,
@@ -61,8 +65,7 @@ int deos_send_heartbeat(deos_state_t current_state)
 
 void deos_handle_ping(const deos_message_t *msg)
 {
-    if (msg->destination == DEOS_NODE_GLOBAL_BROADCAST || msg->destination == DEOS_NODE_CAN_BROADCAST) {
-        LOG_WRN("Broadcast PING from 0x%02X ignored", msg->source);
+    if (!deos_is_local_node(msg->destination)) {
         return;
     }
 
@@ -154,8 +157,8 @@ int deos_set_node_info(uint8_t hw_type, uint8_t fw_maj, uint8_t fw_min, uint8_t 
 
 int deos_send_node_info_request_from_node(deos_node_id_t source_node, deos_node_id_t destination)
 {
-    if (destination == DEOS_NODE_GLOBAL_BROADCAST || destination == DEOS_NODE_CAN_BROADCAST) {
-        LOG_ERR("Broadcast GET_NODE_INFO request rejected");
+    if (destination == DEOS_NODE_INVALID || destination >= (deos_node_id_t)0xFE) {
+        LOG_ERR("Invalid GET_NODE_INFO destination 0x%02X rejected", destination);
         return -EINVAL;
     }
 
@@ -186,11 +189,6 @@ int deos_send_node_info_request(deos_node_id_t destination)
 void deos_handle_get_node_info(const deos_message_t *msg)
 {
     if (!msg) {
-        return;
-    }
-
-    if (msg->destination == DEOS_NODE_GLOBAL_BROADCAST || msg->destination == DEOS_NODE_CAN_BROADCAST) {
-        LOG_WRN("Broadcast GET_NODE_INFO from 0x%02X ignored", msg->source);
         return;
     }
 
@@ -463,17 +461,7 @@ void deos_net_stats_reset_all(void)
 
 void deos_net_stats_handle_get(const deos_message_t *msg)
 {
-    if (!msg) {
-        return;
-    }
-
-    if (msg->destination == DEOS_NODE_GLOBAL_BROADCAST ||
-        msg->destination == DEOS_NODE_CAN_BROADCAST) {
-        LOG_WRN("Broadcast GET_NET_STATS from 0x%02X ignored", msg->source);
-        return;
-    }
-
-    if (!deos_is_local_node(msg->destination)) {
+    if (!msg || !deos_is_local_node(msg->destination)) {
         return;
     }
 

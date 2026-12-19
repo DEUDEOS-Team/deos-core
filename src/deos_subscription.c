@@ -74,9 +74,7 @@ void deos_subscription_handle_subscribe(const deos_message_t *msg)
 {
     if (!msg) return;
 
-    if (msg->destination == DEOS_NODE_GLOBAL_BROADCAST || msg->destination == DEOS_NODE_CAN_BROADCAST) {
-        LOG_WRN("Broadcast subscribe from 0x%02X rejected", msg->source);
-        deos_fault_raise(DEOS_FAULT_SUB_BROADCAST_REJECTED, DEOS_FAULT_SEVERITY_WARNING);
+    if (!deos_is_local_node(msg->destination)) {
         return;
     }
 
@@ -188,9 +186,7 @@ void deos_subscription_handle_unsubscribe(const deos_message_t *msg)
 {
     if (!msg) return;
 
-    if (msg->destination == DEOS_NODE_GLOBAL_BROADCAST || msg->destination == DEOS_NODE_CAN_BROADCAST) {
-        LOG_WRN("Broadcast unsubscribe from 0x%02X rejected", msg->source);
-        deos_fault_raise(DEOS_FAULT_SUB_BROADCAST_REJECTED, DEOS_FAULT_SEVERITY_WARNING);
+    if (!deos_is_local_node(msg->destination)) {
         return;
     }
 
@@ -316,9 +312,8 @@ int deos_subscribe_from_node(deos_node_id_t source_node, deos_node_id_t destinat
         return -EPERM;
     }
 
-    if (destination == DEOS_NODE_GLOBAL_BROADCAST || destination == DEOS_NODE_CAN_BROADCAST) {
-        LOG_ERR("Broadcast subscribe rejected");
-        deos_fault_raise_for_node(source_node, DEOS_FAULT_SUB_BROADCAST_REJECTED, DEOS_FAULT_SEVERITY_WARNING);
+    if (destination == DEOS_NODE_INVALID || destination >= (deos_node_id_t)0xFE) {
+        LOG_ERR("Invalid subscribe destination 0x%02X rejected", destination);
         return -EINVAL;
     }
 
@@ -357,9 +352,8 @@ int deos_unsubscribe_from_node(deos_node_id_t source_node, deos_node_id_t destin
         return -EPERM;
     }
 
-    if (destination == DEOS_NODE_GLOBAL_BROADCAST || destination == DEOS_NODE_CAN_BROADCAST) {
-        LOG_ERR("Broadcast unsubscribe rejected");
-        deos_fault_raise_for_node(source_node, DEOS_FAULT_SUB_BROADCAST_REJECTED, DEOS_FAULT_SEVERITY_WARNING);
+    if (destination == DEOS_NODE_INVALID || destination >= (deos_node_id_t)0xFE) {
+        LOG_ERR("Invalid unsubscribe destination 0x%02X rejected", destination);
         return -EINVAL;
     }
 

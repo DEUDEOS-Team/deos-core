@@ -27,17 +27,14 @@ typedef int (*deos_state_validate_fn_t)(deos_state_t current_state,
 /**
  * @brief Application-specific side-effect callback invoked after state changes.
  *
- * @param old_state             Previous state.
- * @param new_state             Newly active state.
- * @param requester             Originating node ID (local node if programmatic).
- * @param from_global_broadcast True when triggered by an external GLOBAL_BROADCAST
- *                              SET_STATE frame (router must not re-broadcast).
- * @param ctx                   User context pointer.
+ * @param old_state Previous state.
+ * @param new_state Newly active state.
+ * @param requester Originating node ID (local node if programmatic).
+ * @param ctx       User context pointer.
  */
 typedef void (*deos_state_change_fn_t)(deos_state_t old_state,
                                        deos_state_t new_state,
                                        deos_node_id_t requester,
-                                       bool from_global_broadcast,
                                        void *ctx);
 
 /**
@@ -73,9 +70,10 @@ int deos_state_set_for_node(deos_node_id_t local_node, deos_state_t new_state);
 /**
  * @brief Trigger a physical E-STOP event on the primary local node.
  *
- * Latches the local E-STOP hold flag, transitions to DEOS_STATE_SAFE, and emits
- * a PRIO_EMERGENCY GLOBAL_BROADCAST SET_STATE(SAFE). Leaving SAFE is blocked
- * until deos_state_release_estop() is called and an operator commands STANDBY.
+ * Latches the local E-STOP hold flag, transitions to DEOS_STATE_SAFE, and notifies
+ * DEOS_NODE_MAIN_STM32 (or triggers MainApp's unicast fan-out on the main node).
+ * Leaving SAFE is blocked until deos_state_release_estop() is called and an
+ * operator commands STANDBY.
  */
 int deos_state_trigger_estop(void);
 
