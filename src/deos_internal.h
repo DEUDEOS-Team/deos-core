@@ -109,6 +109,7 @@ void deos_state_on_critical_fault(deos_node_id_t local_node, uint16_t fault_id);
  * Core Internal Access
  */
 const struct deos_config *deos_get_config(void);
+bool deos_is_started(void);
 
 #ifdef __cplusplus
 }

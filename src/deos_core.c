@@ -116,6 +116,11 @@ const struct deos_config *deos_get_config(void)
     return &core_config;
 }
 
+bool deos_is_started(void)
+{
+    return is_started;
+}
+
 int deos_register_local_node(deos_node_id_t node_id)
 {
     if (!is_initialized) return -EPERM;
