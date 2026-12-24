@@ -135,7 +135,7 @@ static void send_fault_response(const deos_fault_record_t *record, deos_node_id_
         DEOS_PRIO_STATUS,
         DEOS_CLASS_RESPONSE,
         DEOS_SERVICE_DIAGNOSTIC,
-        DEOS_CMD_DIAG_GET_FAULTS,
+        DEOS_CMD_DIAG_FAULTS,
         payload,
         10
     );
@@ -532,14 +532,21 @@ bool deos_fault_has_active_critical(void)
  */
 void deos_fault_handle_get_faults(const deos_message_t *msg)
 {
+    if (!msg ||
+        msg->destination == DEOS_NODE_GLOBAL_BROADCAST ||
+        msg->destination == DEOS_NODE_CAN_BROADCAST) {
+        return;
+    }
+
     struct deos_fault_context *ctx = get_fault_context(msg->destination);
     if (!ctx) return;
 
     k_mutex_lock(&ctx->mutex, K_FOREVER);
 
     if (ctx->transfer_ctx.active) {
-        LOG_WRN("[Node 0x%02X] GET_FAULTS requested but transfer already active. Ignoring.", msg->destination);
+        LOG_WRN("[Node 0x%02X] FAULTS requested but transfer already active.", msg->destination);
         k_mutex_unlock(&ctx->mutex);
+        deos_send_response(msg, DEOS_RESULT_BUSY, NULL, 0);
         return;
     }
 
@@ -554,8 +561,23 @@ void deos_fault_handle_get_faults(const deos_message_t *msg)
 
 void deos_fault_handle_clear_faults(const deos_message_t *msg)
 {
+    if (!msg) return;
+
+    bool is_broadcast = (msg->destination == DEOS_NODE_GLOBAL_BROADCAST ||
+                         msg->destination == DEOS_NODE_CAN_BROADCAST);
+
+    if (is_broadcast) {
+        deos_node_id_t nodes[DEOS_MAX_LOCAL_NODES];
+        int count = deos_get_local_nodes(nodes, DEOS_MAX_LOCAL_NODES);
+        for (int i = 0; i < count; i++) {
+            deos_fault_clear_all_for_node(nodes[i]);
+        }
+        return;
+    }
+
     LOG_INF("[Node 0x%02X] CLEAR_FAULTS requested from 0x%02X", msg->destination, msg->source);
-    deos_fault_clear_all_for_node(msg->destination);
+    int rc = deos_fault_clear_all_for_node(msg->destination);
+    deos_send_response(msg, (rc == 0) ? DEOS_RESULT_SUCCESS : DEOS_RESULT_INTERNAL_ERROR, NULL, 0);
 }
 
 

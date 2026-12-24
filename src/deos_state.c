@@ -595,7 +595,7 @@ void deos_state_on_critical_fault(deos_node_id_t local_node, uint16_t fault_id)
         uint8_t st_byte = (uint8_t)target;
         int send_rc = deos_send_from_node(local_node, DEOS_NODE_GLOBAL_BROADCAST,
                                           DEOS_PRIO_EMERGENCY, DEOS_CLASS_COMMAND,
-                                          DEOS_SERVICE_SYSTEM, DEOS_CMD_SYSTEM_SET_STATE,
+                                          DEOS_SERVICE_SYSTEM, DEOS_CMD_SYSTEM_STATE,
                                           &st_byte, sizeof(st_byte));
         if (send_rc != 0) {
             LOG_ERR("Failed to broadcast emergency %s from %s: %d",

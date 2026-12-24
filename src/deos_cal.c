@@ -68,19 +68,24 @@ static bool is_state_active(deos_cal_state_t s)
     return (s == DEOS_CAL_STATE_IN_PROGRESS || s == DEOS_CAL_STATE_WAITING_OPERATOR);
 }
 
-static int handle_cal_start(const deos_message_t *msg, void *user_data)
+static deos_result_t handle_cal_start(const deos_message_t *msg,
+                                      uint8_t *out_resp_buf,
+                                      uint8_t *out_resp_len,
+                                      void *user_data)
 {
+    ARG_UNUSED(out_resp_buf);
+    ARG_UNUSED(out_resp_len);
     ARG_UNUSED(user_data);
+
     deos_node_id_t local_node = msg->destination;
     int node_idx = deos_get_local_node_index(local_node);
     if (node_idx < 0) {
-        return -ENOENT;
+        return DEOS_RESULT_INTERNAL_ERROR;
     }
 
     if (msg->payload_len != sizeof(struct deos_calibration_start_payload)) {
         LOG_WRN("CAL_START invalid payload len: %u", msg->payload_len);
-        deos_send_response(msg, DEOS_RESULT_INVALID_PARAMETER, NULL, 0);
-        return 0;
+        return DEOS_RESULT_INVALID_PARAMETER;
     }
 
     struct deos_calibration_start_payload req;
@@ -103,8 +108,7 @@ static int handle_cal_start(const deos_message_t *msg, void *user_data)
         k_mutex_unlock(&cal_lock);
         LOG_WRN("CAL_START rejected on %s: already busy (routine %s)",
                 deos_node_name(local_node), deos_cal_routine_name(nc->active_routine));
-        deos_send_response(msg, DEOS_RESULT_BUSY, NULL, 0);
-        return 0;
+        return DEOS_RESULT_BUSY;
     }
 
     slot_idx = find_routine_slot_locked(nc, req.routine_id);
@@ -112,8 +116,7 @@ static int handle_cal_start(const deos_message_t *msg, void *user_data)
         k_mutex_unlock(&cal_lock);
         LOG_WRN("CAL_START unsupported routine 0x%02X on %s",
                 req.routine_id, deos_node_name(local_node));
-        deos_send_response(msg, DEOS_RESULT_UNSUPPORTED, NULL, 0);
-        return 0;
+        return DEOS_RESULT_UNSUPPORTED;
     }
 
     state_fn    = nc->state_fn;
@@ -130,8 +133,7 @@ static int handle_cal_start(const deos_message_t *msg, void *user_data)
                     deos_node_name(local_node), deos_state_name(cur_state));
             deos_fault_raise_for_node(local_node, DEOS_FAULT_CAL_PRECONDITION_FAILED,
                                       DEOS_FAULT_SEVERITY_WARNING);
-            deos_send_response(msg, DEOS_RESULT_NOT_ALLOWED, NULL, 0);
-            return 0;
+            return DEOS_RESULT_NOT_ALLOWED;
         }
     }
 
@@ -154,9 +156,8 @@ static int handle_cal_start(const deos_message_t *msg, void *user_data)
 
         deos_fault_raise_for_node(local_node, fault_id, DEOS_FAULT_SEVERITY_WARNING);
         deos_subscription_notify_change_for_node(local_node, DEOS_SERVICE_CALIBRATION,
-                                                 DEOS_CMD_CAL_GET_STATUS);
-        deos_send_response(msg, DEOS_RESULT_NOT_ALLOWED, NULL, 0);
-        return 0;
+                                                 DEOS_CMD_CAL_STATUS);
+        return DEOS_RESULT_NOT_ALLOWED;
     }
 
     if (start_res == DEOS_CAL_STEP_DONE) {
@@ -191,10 +192,8 @@ static int handle_cal_start(const deos_message_t *msg, void *user_data)
             deos_fault_raise_for_node(local_node, save_fault, DEOS_FAULT_SEVERITY_ERROR);
         }
         deos_subscription_notify_change_for_node(local_node, DEOS_SERVICE_CALIBRATION,
-                                                 DEOS_CMD_CAL_GET_STATUS);
-        deos_send_response(msg, (save_fault == 0) ? DEOS_RESULT_SUCCESS : DEOS_RESULT_INTERNAL_ERROR,
-                           NULL, 0);
-        return 0;
+                                                 DEOS_CMD_CAL_STATUS);
+        return (save_fault == 0) ? DEOS_RESULT_SUCCESS : DEOS_RESULT_INTERNAL_ERROR;
     }
 
     /* Multi-step routine now in progress */
@@ -220,46 +219,59 @@ static int handle_cal_start(const deos_message_t *msg, void *user_data)
             eff_timeout_s, req.flags);
 
     deos_subscription_notify_change_for_node(local_node, DEOS_SERVICE_CALIBRATION,
-                                             DEOS_CMD_CAL_GET_STATUS);
-    deos_send_response(msg, DEOS_RESULT_SUCCESS, NULL, 0);
-    return 0;
+                                             DEOS_CMD_CAL_STATUS);
+    return DEOS_RESULT_SUCCESS;
 }
 
-static int handle_cal_abort(const deos_message_t *msg, void *user_data)
+static deos_result_t handle_cal_abort(const deos_message_t *msg,
+                                      uint8_t *out_resp_buf,
+                                      uint8_t *out_resp_len,
+                                      void *user_data)
 {
+    ARG_UNUSED(out_resp_buf);
+    ARG_UNUSED(out_resp_len);
     ARG_UNUSED(user_data);
+
     deos_cal_abort_for_node(msg->destination);
-    deos_send_response(msg, DEOS_RESULT_SUCCESS, NULL, 0);
-    return 0;
+    return DEOS_RESULT_SUCCESS;
 }
 
-static int handle_cal_get_status(const deos_message_t *msg, void *user_data)
+static deos_result_t handle_cal_status(const deos_message_t *req,
+                                       uint8_t *out_buf,
+                                       uint8_t *out_len,
+                                       void *user_data)
 {
     ARG_UNUSED(user_data);
+
     struct deos_calibration_status_payload status;
-    if (deos_cal_get_status_for_node(msg->destination, &status) != 0) {
-        deos_send_response(msg, DEOS_RESULT_INTERNAL_ERROR, NULL, 0);
-        return 0;
+    if (deos_cal_get_status_for_node(req->destination, &status) != 0) {
+        return DEOS_RESULT_INTERNAL_ERROR;
     }
-    deos_send_response(msg, DEOS_RESULT_SUCCESS, &status, sizeof(status));
-    return 0;
+    memcpy(out_buf, &status, sizeof(status));
+    *out_len = (uint8_t)sizeof(status);
+    return DEOS_RESULT_SUCCESS;
 }
 
-static int handle_cal_save_result(const deos_message_t *msg, void *user_data)
+static deos_result_t handle_cal_save_result(const deos_message_t *msg,
+                                            uint8_t *out_resp_buf,
+                                            uint8_t *out_resp_len,
+                                            void *user_data)
 {
+    ARG_UNUSED(out_resp_buf);
+    ARG_UNUSED(out_resp_len);
     ARG_UNUSED(user_data);
+
     deos_node_id_t local_node = msg->destination;
     int node_idx = deos_get_local_node_index(local_node);
     if (node_idx < 0) {
-        return -ENOENT;
+        return DEOS_RESULT_INTERNAL_ERROR;
     }
 
     uint8_t target_routine = 0x00;
     if (msg->payload_len == sizeof(struct deos_calibration_save_payload)) {
         target_routine = msg->payload[0];
     } else if (msg->payload_len != 0) {
-        deos_send_response(msg, DEOS_RESULT_INVALID_PARAMETER, NULL, 0);
-        return 0;
+        return DEOS_RESULT_INVALID_PARAMETER;
     }
 
     deos_cal_routine_ops_t ops;
@@ -270,27 +282,23 @@ static int handle_cal_save_result(const deos_message_t *msg, void *user_data)
 
     if (nc->cal_state != DEOS_CAL_STATE_COMPLETED_UNSAVED) {
         k_mutex_unlock(&cal_lock);
-        deos_send_response(msg, DEOS_RESULT_NOT_READY, NULL, 0);
-        return 0;
+        return DEOS_RESULT_NOT_READY;
     }
 
     if ((nc->active_flags & DEOS_CAL_FLAG_DRY_RUN) != 0) {
         k_mutex_unlock(&cal_lock);
-        deos_send_response(msg, DEOS_RESULT_NOT_ALLOWED, NULL, 0);
-        return 0;
+        return DEOS_RESULT_NOT_ALLOWED;
     }
 
     if (target_routine != 0x00 && target_routine != nc->active_routine) {
         k_mutex_unlock(&cal_lock);
-        deos_send_response(msg, DEOS_RESULT_INVALID_PARAMETER, NULL, 0);
-        return 0;
+        return DEOS_RESULT_INVALID_PARAMETER;
     }
 
     int slot_idx = nc->active_slot_idx;
     if (slot_idx < 0 || slot_idx >= DEOS_MAX_CAL_ROUTINES || !nc->routines[slot_idx].in_use) {
         k_mutex_unlock(&cal_lock);
-        deos_send_response(msg, DEOS_RESULT_INTERNAL_ERROR, NULL, 0);
-        return 0;
+        return DEOS_RESULT_INTERNAL_ERROR;
     }
 
     ops         = nc->routines[slot_idx].ops;
@@ -298,8 +306,7 @@ static int handle_cal_save_result(const deos_message_t *msg, void *user_data)
     k_mutex_unlock(&cal_lock);
 
     if (ops.save == NULL) {
-        deos_send_response(msg, DEOS_RESULT_UNSUPPORTED, NULL, 0);
-        return 0;
+        return DEOS_RESULT_UNSUPPORTED;
     }
 
     int ret = ops.save(routine_ctx);
@@ -312,9 +319,8 @@ static int handle_cal_save_result(const deos_message_t *msg, void *user_data)
         deos_fault_raise_for_node(local_node, DEOS_FAULT_CAL_STORAGE_ERROR,
                                   DEOS_FAULT_SEVERITY_ERROR);
         deos_subscription_notify_change_for_node(local_node, DEOS_SERVICE_CALIBRATION,
-                                                 DEOS_CMD_CAL_GET_STATUS);
-        deos_send_response(msg, DEOS_RESULT_INTERNAL_ERROR, NULL, 0);
-        return 0;
+                                                 DEOS_CMD_CAL_STATUS);
+        return DEOS_RESULT_INTERNAL_ERROR;
     }
 
     k_mutex_lock(&cal_lock, K_FOREVER);
@@ -327,26 +333,30 @@ static int handle_cal_save_result(const deos_message_t *msg, void *user_data)
             deos_cal_routine_name(ops.routine_id), deos_node_name(local_node));
 
     deos_subscription_notify_change_for_node(local_node, DEOS_SERVICE_CALIBRATION,
-                                             DEOS_CMD_CAL_GET_STATUS);
-    deos_send_response(msg, DEOS_RESULT_SUCCESS, NULL, 0);
-    return 0;
+                                             DEOS_CMD_CAL_STATUS);
+    return DEOS_RESULT_SUCCESS;
 }
 
-static int handle_cal_clear_result(const deos_message_t *msg, void *user_data)
+static deos_result_t handle_cal_clear_result(const deos_message_t *msg,
+                                             uint8_t *out_resp_buf,
+                                             uint8_t *out_resp_len,
+                                             void *user_data)
 {
+    ARG_UNUSED(out_resp_buf);
+    ARG_UNUSED(out_resp_len);
     ARG_UNUSED(user_data);
+
     deos_node_id_t local_node = msg->destination;
     int node_idx = deos_get_local_node_index(local_node);
     if (node_idx < 0) {
-        return -ENOENT;
+        return DEOS_RESULT_INTERNAL_ERROR;
     }
 
     uint8_t target_routine = 0x00;
     if (msg->payload_len == sizeof(struct deos_calibration_save_payload)) {
         target_routine = msg->payload[0];
     } else if (msg->payload_len != 0) {
-        deos_send_response(msg, DEOS_RESULT_INVALID_PARAMETER, NULL, 0);
-        return 0;
+        return DEOS_RESULT_INVALID_PARAMETER;
     }
 
     struct deos_cal_routine_slot to_clear[DEOS_MAX_CAL_ROUTINES];
@@ -357,8 +367,7 @@ static int handle_cal_clear_result(const deos_message_t *msg, void *user_data)
 
     if (is_state_active(nc->cal_state)) {
         k_mutex_unlock(&cal_lock);
-        deos_send_response(msg, DEOS_RESULT_BUSY, NULL, 0);
-        return 0;
+        return DEOS_RESULT_BUSY;
     }
 
     for (int i = 0; i < DEOS_MAX_CAL_ROUTINES; i++) {
@@ -372,8 +381,7 @@ static int handle_cal_clear_result(const deos_message_t *msg, void *user_data)
     k_mutex_unlock(&cal_lock);
 
     if (clear_count == 0) {
-        deos_send_response(msg, DEOS_RESULT_UNSUPPORTED, NULL, 0);
-        return 0;
+        return DEOS_RESULT_UNSUPPORTED;
     }
 
     int err = 0;
@@ -401,14 +409,12 @@ static int handle_cal_clear_result(const deos_message_t *msg, void *user_data)
     if (err != 0) {
         deos_fault_raise_for_node(local_node, DEOS_FAULT_CAL_STORAGE_ERROR,
                                   DEOS_FAULT_SEVERITY_ERROR);
-        deos_send_response(msg, DEOS_RESULT_INTERNAL_ERROR, NULL, 0);
-        return 0;
+        return DEOS_RESULT_INTERNAL_ERROR;
     }
 
     deos_subscription_notify_change_for_node(local_node, DEOS_SERVICE_CALIBRATION,
-                                             DEOS_CMD_CAL_GET_STATUS);
-    deos_send_response(msg, DEOS_RESULT_SUCCESS, NULL, 0);
-    return 0;
+                                             DEOS_CMD_CAL_STATUS);
+    return DEOS_RESULT_SUCCESS;
 }
 
 int deos_cal_init(void)
@@ -470,16 +476,16 @@ int deos_cal_register_routine_for_node(deos_node_id_t local_node,
     k_mutex_unlock(&cal_lock);
 
     if (need_register_handlers) {
-        deos_register_handler_for_node(local_node, DEOS_CLASS_REQUEST, DEOS_SERVICE_CALIBRATION,
-                                       DEOS_CMD_CAL_START, handle_cal_start, NULL);
-        deos_register_handler_for_node(local_node, DEOS_CLASS_REQUEST, DEOS_SERVICE_CALIBRATION,
-                                       DEOS_CMD_CAL_ABORT, handle_cal_abort, NULL);
-        deos_register_handler_for_node(local_node, DEOS_CLASS_REQUEST, DEOS_SERVICE_CALIBRATION,
-                                       DEOS_CMD_CAL_GET_STATUS, handle_cal_get_status, NULL);
-        deos_register_handler_for_node(local_node, DEOS_CLASS_REQUEST, DEOS_SERVICE_CALIBRATION,
-                                       DEOS_CMD_CAL_SAVE_RESULT, handle_cal_save_result, NULL);
-        deos_register_handler_for_node(local_node, DEOS_CLASS_REQUEST, DEOS_SERVICE_CALIBRATION,
-                                       DEOS_CMD_CAL_CLEAR_RESULT, handle_cal_clear_result, NULL);
+        deos_register_telemetry_handler_for_node(local_node, DEOS_SERVICE_CALIBRATION,
+                                                 DEOS_CMD_CAL_STATUS, handle_cal_status, NULL);
+        deos_register_command_handler_for_node(local_node, DEOS_SERVICE_CALIBRATION,
+                                               DEOS_CMD_CAL_START, handle_cal_start, NULL);
+        deos_register_command_handler_for_node(local_node, DEOS_SERVICE_CALIBRATION,
+                                               DEOS_CMD_CAL_ABORT, handle_cal_abort, NULL);
+        deos_register_command_handler_for_node(local_node, DEOS_SERVICE_CALIBRATION,
+                                               DEOS_CMD_CAL_SAVE_RESULT, handle_cal_save_result, NULL);
+        deos_register_command_handler_for_node(local_node, DEOS_SERVICE_CALIBRATION,
+                                               DEOS_CMD_CAL_CLEAR_RESULT, handle_cal_clear_result, NULL);
     }
 
     LOG_INF("Registered cal routine %s (0x%02X) for %s",
@@ -576,7 +582,7 @@ void deos_cal_abort_for_node(deos_node_id_t local_node)
         LOG_WRN("Calibration %s aborted on %s",
                 deos_cal_routine_name(routine_id), deos_node_name(local_node));
         deos_subscription_notify_change_for_node(local_node, DEOS_SERVICE_CALIBRATION,
-                                                 DEOS_CMD_CAL_GET_STATUS);
+                                                 DEOS_CMD_CAL_STATUS);
     }
 }
 
@@ -651,7 +657,7 @@ void deos_cal_tick(void)
             deos_fault_raise_for_node(local_node, DEOS_FAULT_CAL_TIMEOUT,
                                       DEOS_FAULT_SEVERITY_ERROR);
             deos_subscription_notify_change_for_node(local_node, DEOS_SERVICE_CALIBRATION,
-                                                     DEOS_CMD_CAL_GET_STATUS);
+                                                     DEOS_CMD_CAL_STATUS);
             continue;
         }
 
@@ -678,7 +684,7 @@ void deos_cal_tick(void)
 
             if (changed) {
                 deos_subscription_notify_change_for_node(local_node, DEOS_SERVICE_CALIBRATION,
-                                                         DEOS_CMD_CAL_GET_STATUS);
+                                                         DEOS_CMD_CAL_STATUS);
             }
         } else if (res == DEOS_CAL_STEP_DONE) {
             bool do_auto_save = ((flags & DEOS_CAL_FLAG_AUTO_SAVE) != 0) &&
@@ -715,7 +721,7 @@ void deos_cal_tick(void)
                     deos_cal_routine_name(ops.routine_id), deos_node_name(local_node),
                     deos_cal_state_name((uint8_t)final_state));
             deos_subscription_notify_change_for_node(local_node, DEOS_SERVICE_CALIBRATION,
-                                                     DEOS_CMD_CAL_GET_STATUS);
+                                                     DEOS_CMD_CAL_STATUS);
         } else {
             if (fault_id == 0) {
                 fault_id = DEOS_FAULT_INTERNAL_SOFTWARE_ERROR;
@@ -734,7 +740,7 @@ void deos_cal_tick(void)
                     fault_id, deos_fault_name(fault_id));
             deos_fault_raise_for_node(local_node, fault_id, DEOS_FAULT_SEVERITY_ERROR);
             deos_subscription_notify_change_for_node(local_node, DEOS_SERVICE_CALIBRATION,
-                                                     DEOS_CMD_CAL_GET_STATUS);
+                                                     DEOS_CMD_CAL_STATUS);
         }
     }
 }

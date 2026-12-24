@@ -99,6 +99,94 @@ int deos_register_handler(
         config->node_id, message_class, service, command, handler, user_data);
 }
 
+int deos_register_telemetry_handler_for_node(
+    deos_node_id_t local_node,
+    deos_service_id_t service,
+    uint8_t command,
+    deos_telemetry_provider_t provider,
+    void *user_data)
+{
+    if (!provider) {
+        return -EINVAL;
+    }
+
+    if (!deos_is_local_node(local_node)) {
+        return -EPERM;
+    }
+
+    int ret = deos_registry_register_telemetry_for_node(
+        &core_registry, local_node, service, command, provider, user_data);
+
+    if (ret == 0) {
+        LOG_DBG("Registered telemetry provider for Node: 0x%02X Svc: 0x%X, Cmd: 0x%X",
+                local_node, service, command);
+    }
+
+    return ret;
+}
+
+int deos_register_telemetry_handler(
+    deos_service_id_t service,
+    uint8_t command,
+    deos_telemetry_provider_t provider,
+    void *user_data)
+{
+    const struct deos_config *config = deos_get_config();
+    if (!config) return -ENODEV;
+
+    return deos_register_telemetry_handler_for_node(
+        config->node_id, service, command, provider, user_data);
+}
+
+int deos_register_command_handler_for_node(
+    deos_node_id_t local_node,
+    deos_service_id_t service,
+    uint8_t command,
+    deos_command_handler_t handler,
+    void *user_data)
+{
+    if (!handler) {
+        return -EINVAL;
+    }
+
+    if (!deos_is_local_node(local_node)) {
+        return -EPERM;
+    }
+
+    int ret = deos_registry_register_command_for_node(
+        &core_registry, local_node, service, command, handler, user_data);
+
+    if (ret == 0) {
+        LOG_DBG("Registered command handler for Node: 0x%02X Svc: 0x%X, Cmd: 0x%X",
+                local_node, service, command);
+    }
+
+    return ret;
+}
+
+int deos_register_command_handler(
+    deos_service_id_t service,
+    uint8_t command,
+    deos_command_handler_t handler,
+    void *user_data)
+{
+    const struct deos_config *config = deos_get_config();
+    if (!config) return -ENODEV;
+
+    return deos_register_command_handler_for_node(
+        config->node_id, service, command, handler, user_data);
+}
+
+const deos_registry_entry_t *deos_dispatch_find_entry(
+    deos_node_id_t local_node,
+    deos_message_class_t message_class,
+    deos_service_id_t service,
+    uint8_t command)
+{
+    return deos_registry_find_entry(
+        &core_registry, local_node, message_class, service, command);
+}
+
 /**
  * @brief Tabloda belirli bir dugum ve komut icin kayitli olan isleyiciyi arar.
  * 
@@ -137,70 +225,150 @@ deos_message_handler_t deos_dispatch_find_handler(
  * 
  * @param msg Islenecek cozulmus DEOS mesaji.
  */
+static void invoke_registry_entry(const deos_registry_entry_t *entry,
+                                  const deos_message_t *msg,
+                                  bool is_broadcast)
+{
+    if (!entry || !msg) {
+        return;
+    }
+
+    switch (entry->kind) {
+    case DEOS_HANDLER_RAW:
+        if (entry->fn.raw) {
+            entry->fn.raw(msg, entry->user_data);
+        }
+        break;
+
+    case DEOS_HANDLER_TELEMETRY:
+        /* Broadcast REQUESTs are ignored per DEOS v2.0 zero-exception rule */
+        if (is_broadcast || !entry->fn.telemetry) {
+            return;
+        }
+        {
+            uint8_t out_buf[DEOS_MAX_PAYLOAD_LEN - 1];
+            uint8_t out_len = 0;
+            deos_result_t res = entry->fn.telemetry(msg, out_buf, &out_len, entry->user_data);
+            if (out_len > (DEOS_MAX_PAYLOAD_LEN - 1)) {
+                LOG_ERR("Telemetry provider overflow (%u B) for Svc: 0x%X Cmd: 0x%X",
+                        out_len, msg->service, msg->command);
+                deos_send_response(msg, DEOS_RESULT_INTERNAL_ERROR, NULL, 0);
+                return;
+            }
+            deos_send_response(msg, res, (out_len > 0) ? out_buf : NULL, out_len);
+        }
+        break;
+
+    case DEOS_HANDLER_COMMAND:
+        if (!entry->fn.command) {
+            return;
+        }
+        {
+            uint8_t out_buf[DEOS_MAX_PAYLOAD_LEN - 1];
+            uint8_t out_len = 0;
+            deos_result_t res = entry->fn.command(msg, out_buf, &out_len, entry->user_data);
+            if (!is_broadcast) {
+                if (out_len > (DEOS_MAX_PAYLOAD_LEN - 1)) {
+                    LOG_ERR("Command handler response overflow (%u B) for Svc: 0x%X Cmd: 0x%X",
+                            out_len, msg->service, msg->command);
+                    deos_send_response(msg, DEOS_RESULT_INTERNAL_ERROR, NULL, 0);
+                    return;
+                }
+                deos_send_response(msg, res, (out_len > 0) ? out_buf : NULL, out_len);
+            }
+        }
+        break;
+
+    default:
+        break;
+    }
+}
+
 int deos_dispatch_local(const deos_message_t *msg)
 {
     if (!msg) {
         return -EINVAL;
     }
 
-    /* Common Network Behaviour */
-    if (msg->message_class == DEOS_CLASS_NETWORK && msg->service == DEOS_SERVICE_SYSTEM) {
-        switch (msg->command) {
+    bool is_broadcast = (msg->destination == DEOS_NODE_GLOBAL_BROADCAST ||
+                         msg->destination == DEOS_NODE_CAN_BROADCAST);
+
+    /* Built-in SYSTEM Service Behaviour (v2.0 Pattern A) */
+    if (msg->service == DEOS_SERVICE_SYSTEM) {
+        if (msg->message_class == DEOS_CLASS_REQUEST) {
+            switch (msg->command) {
+            case DEOS_CMD_SYSTEM_STATE:
+                deos_state_handle_get_state(msg);
+                return 0;
+            case DEOS_CMD_SYSTEM_NODE_INFO:
+                deos_handle_node_info(msg);
+                return 0;
             case DEOS_CMD_SYSTEM_PING:
                 deos_handle_ping(msg);
                 return 0;
-            case DEOS_CMD_SYSTEM_PONG:
-                deos_handle_pong(msg);
+            case DEOS_CMD_SYSTEM_SUBSCRIBE:
+                deos_subscription_handle_subscribe(msg);
                 return 0;
-            case DEOS_CMD_SYSTEM_HEARTBEAT:
-                /* Do not auto-consume heartbeat, let application handle it */
-                break;
+            case DEOS_CMD_SYSTEM_UNSUBSCRIBE:
+                deos_subscription_handle_unsubscribe(msg);
+                return 0;
             default:
-                break; /* Allow app to handle other system network cmds */
+                break; /* Allow app handlers (e.g. MODE) */
+            }
+        } else if (msg->message_class == DEOS_CLASS_COMMAND) {
+            if (msg->command == DEOS_CMD_SYSTEM_STATE) {
+                return deos_state_handle_set_state(msg);
+            }
         }
+        /* DEOS_CLASS_STATUS (HEARTBEAT) and DEOS_CLASS_RESPONSE fall through to app listeners */
     }
 
-    /* Common Subscription & System Request Behaviour */
-    if (msg->service == DEOS_SERVICE_SYSTEM && msg->message_class == DEOS_CLASS_REQUEST) {
-        if (msg->command == DEOS_CMD_SYSTEM_SUBSCRIBE) {
-            deos_subscription_handle_subscribe(msg);
-            return 0;
-        } else if (msg->command == DEOS_CMD_SYSTEM_UNSUBSCRIBE) {
-            deos_subscription_handle_unsubscribe(msg);
-            return 0;
-        } else if (msg->command == DEOS_CMD_SYSTEM_GET_NODE_INFO) {
-            deos_handle_get_node_info(msg);
-            return 0;
-        } else if (msg->command == DEOS_CMD_SYSTEM_GET_STATE) {
-            deos_state_handle_get_state(msg);
-            return 0;
-        } else if (msg->command == DEOS_CMD_SYSTEM_SET_STATE) {
-            return deos_state_handle_set_state(msg);
-        }
-    }
-
-    if (msg->service == DEOS_SERVICE_SYSTEM &&
-        msg->message_class == DEOS_CLASS_COMMAND &&
-        msg->command == DEOS_CMD_SYSTEM_SET_STATE) {
-        return deos_state_handle_set_state(msg);
-    }
-
-    /* Common Diagnostic Behaviour */
+    /* Built-in DIAGNOSTIC Service Behaviour (v2.0 Pattern A) */
     if (msg->service == DEOS_SERVICE_DIAGNOSTIC) {
-        if (msg->message_class == DEOS_CLASS_REQUEST && msg->command == DEOS_CMD_DIAG_GET_FAULTS) {
+        if (msg->message_class == DEOS_CLASS_REQUEST && msg->command == DEOS_CMD_DIAG_FAULTS) {
             deos_fault_handle_get_faults(msg);
             return 0;
         } else if (msg->message_class == DEOS_CLASS_COMMAND && msg->command == DEOS_CMD_DIAG_CLEAR_FAULTS) {
             deos_fault_handle_clear_faults(msg);
             return 0;
-        } else if (msg->message_class == DEOS_CLASS_REQUEST && msg->command == DEOS_CMD_DIAG_GET_NET_STATS) {
+        } else if (msg->message_class == DEOS_CLASS_REQUEST && msg->command == DEOS_CMD_DIAG_NET_STATS) {
             deos_net_stats_handle_get(msg);
             return 0;
         }
     }
 
-    /* Application Handlers via Registry */
-    int matched = deos_registry_dispatch(&core_registry, msg);
+    /* Broadcast REQUESTs are silently ignored per DEOS v2.0 zero-exception rule */
+    if (is_broadcast && msg->message_class == DEOS_CLASS_REQUEST) {
+        LOG_DBG("Ignoring broadcast REQUEST for Svc: 0x%X, Cmd: 0x%X",
+                msg->service, msg->command);
+        return 0;
+    }
+
+    /* Application Handlers via Registry (supports RAW, TELEMETRY, and COMMAND entries) */
+    int matched = 0;
+    if (is_broadcast) {
+        for (int i = 0; i < DEOS_MAX_REGISTRY_HANDLERS; i++) {
+            const deos_registry_entry_t *entry = &core_registry.entries[i];
+            if (!entry->in_use) {
+                continue;
+            }
+            if (entry->message_class == msg->message_class &&
+                entry->service == msg->service &&
+                entry->command == msg->command) {
+                invoke_registry_entry(entry, msg, true);
+                matched++;
+            }
+        }
+    } else {
+        const deos_registry_entry_t *entry = deos_registry_find_entry(
+            &core_registry, msg->destination, msg->message_class,
+            msg->service, msg->command);
+        if (entry) {
+            invoke_registry_entry(entry, msg, false);
+            matched = 1;
+        }
+    }
+
     if (matched == 0) {
         LOG_DBG("No handler in registry for Class: 0x%X, Svc: 0x%X, Cmd: 0x%X",
                 msg->message_class, msg->service, msg->command);

@@ -53,6 +53,11 @@ int deos_get_local_node_state(deos_node_id_t node_id, deos_state_t *state);
 int deos_dispatch_init(void);
 void deos_dispatch(const deos_message_t *msg, deos_transport_t incoming_transport);
 int deos_dispatch_local(const deos_message_t *msg);
+const deos_registry_entry_t *deos_dispatch_find_entry(
+    deos_node_id_t local_node,
+    deos_message_class_t message_class,
+    deos_service_id_t service,
+    uint8_t command);
 deos_message_handler_t deos_dispatch_find_handler(
     deos_node_id_t local_node,
     deos_message_class_t message_class,
@@ -68,13 +73,13 @@ int deos_subscription_start(void);
 void deos_subscription_handle_subscribe(const deos_message_t *msg);
 void deos_subscription_handle_unsubscribe(const deos_message_t *msg);
 void deos_subscription_process(void);
+bool deos_subscription_is_active_on_current_thread(void);
 
 /*
  * Network / System (deos_network.c)
  */
 void deos_handle_ping(const deos_message_t *msg);
-void deos_handle_pong(const deos_message_t *msg);
-void deos_handle_get_node_info(const deos_message_t *msg);
+void deos_handle_node_info(const deos_message_t *msg);
 int deos_net_stats_init(void);
 void deos_net_stats_handle_get(const deos_message_t *msg);
 

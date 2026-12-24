@@ -59,7 +59,11 @@ int deos_send(deos_node_id_t destination, deos_priority_t priority,
 int deos_send_ping(deos_node_id_t destination, uint32_t ping_id);
 
 /**
- * @brief Register an application message handler.
+ * @brief Register a raw application message handler.
+ *
+ * Use for fire-and-forget streams (SETPOINT), passive listeners (STATUS, EVENT,
+ * RESPONSE), or asynchronous REQUEST handlers that reply later via
+ * deos_send_telemetry() / deos_send_response().
  *
  * @param message_class Message class to listen for.
  * @param service Service ID to listen for.
@@ -71,6 +75,47 @@ int deos_send_ping(deos_node_id_t destination, uint32_t ping_id);
 int deos_register_handler(deos_message_class_t message_class,
                           deos_service_id_t service, uint8_t command,
                           deos_message_handler_t handler, void *user_data);
+
+/**
+ * @brief Register a compile-time enforced telemetry provider (REQUEST + SUBSCRIBE).
+ *
+ * The provider returns deos_result_t and writes the raw telemetry body into
+ * out_buf (max 59 bytes). DEOS core automatically emits:
+ *   - DEOS_CLASS_RESPONSE [result, body] on unicast REQUEST (broadcast ignored),
+ *   - DEOS_CLASS_STATUS   [body]         on periodic or automatic ON_CHANGE SUBSCRIBE.
+ */
+int deos_register_telemetry_handler(deos_service_id_t service, uint8_t command,
+                                    deos_telemetry_provider_t provider,
+                                    void *user_data);
+
+/**
+ * @brief Register a compile-time enforced telemetry provider for a specific local node.
+ */
+int deos_register_telemetry_handler_for_node(deos_node_id_t local_node,
+                                             deos_service_id_t service,
+                                             uint8_t command,
+                                             deos_telemetry_provider_t provider,
+                                             void *user_data);
+
+/**
+ * @brief Register a compile-time enforced transactional COMMAND handler.
+ *
+ * The handler returns deos_result_t and may optionally write up to 59 bytes
+ * into out_resp_buf. DEOS core automatically emits DEOS_CLASS_RESPONSE on
+ * unicast COMMANDs and suppresses responses on broadcast COMMANDs.
+ */
+int deos_register_command_handler(deos_service_id_t service, uint8_t command,
+                                  deos_command_handler_t handler,
+                                  void *user_data);
+
+/**
+ * @brief Register a compile-time enforced transactional COMMAND handler for a specific local node.
+ */
+int deos_register_command_handler_for_node(deos_node_id_t local_node,
+                                           deos_service_id_t service,
+                                           uint8_t command,
+                                           deos_command_handler_t handler,
+                                           void *user_data);
 
 /**
  * @brief Register an additional local logical node.
@@ -132,6 +177,21 @@ int deos_send_heartbeat_from_node(deos_node_id_t source_node,
  */
 int deos_send_response(const deos_message_t *original, deos_result_t result,
                        const void *data, uint8_t data_len);
+
+/**
+ * @brief Send telemetry data from a raw REQUEST handler.
+ *
+ * Automatically chooses the wire message class based on invocation context:
+ *   - Inside a SUBSCRIBE / ON_CHANGE tick: emits DEOS_CLASS_STATUS (raw data).
+ *   - Inside a direct unicast REQUEST:     emits DEOS_CLASS_RESPONSE ([SUCCESS, data]).
+ *
+ * @param req_msg  Original (or synthetic subscription) REQUEST message.
+ * @param data     Raw telemetry payload bytes (up to 59 bytes).
+ * @param data_len Payload length in bytes.
+ * @return 0 on success, negative error code on failure.
+ */
+int deos_send_telemetry(const deos_message_t *req_msg,
+                        const void *data, uint8_t data_len);
 
 /**
  * @brief Send a SUBSCRIBE request to a target node.
@@ -208,7 +268,7 @@ int deos_set_node_info_for_node(deos_node_id_t node_id, uint8_t hw_type,
                                 uint32_t git_hash, uint32_t supported_services);
 
 /**
-  * @brief Send a GET_NODE_INFO request to query identity/version of a target node.
+  * @brief Send a NODE_INFO request to query identity/version of a target node.
   *
   * @param destination Target node ID (Broadcast rejected with -EINVAL).
   * @return 0 on success, negative error code on failure.
@@ -216,7 +276,7 @@ int deos_set_node_info_for_node(deos_node_id_t node_id, uint8_t hw_type,
 int deos_send_node_info_request(deos_node_id_t destination);
 
 /**
-  * @brief Send a GET_NODE_INFO request from a specific local node.
+  * @brief Send a NODE_INFO request from a specific local node.
   */
 int deos_send_node_info_request_from_node(deos_node_id_t source_node, deos_node_id_t destination);
 

@@ -143,9 +143,8 @@ bool deos_router_in_external_broadcast_dispatch(void) {
 
 static bool is_set_state_message(const deos_message_t *msg) {
   return (msg->service == DEOS_SERVICE_SYSTEM &&
-          msg->command == DEOS_CMD_SYSTEM_SET_STATE &&
-          (msg->message_class == DEOS_CLASS_COMMAND ||
-           msg->message_class == DEOS_CLASS_REQUEST));
+          msg->command == DEOS_CMD_SYSTEM_STATE &&
+          msg->message_class == DEOS_CLASS_COMMAND);
 }
 
 static void transmit_to_transport(deos_transport_t target,

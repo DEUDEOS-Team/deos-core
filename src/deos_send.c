@@ -128,3 +128,45 @@ int deos_send_response(
         data_len + 1
     );
 }
+
+int deos_send_telemetry(
+    const deos_message_t *req_msg,
+    const void *data,
+    uint8_t data_len)
+{
+    const struct deos_config *config = deos_get_config();
+    if (!config) {
+        return -ENODEV;
+    }
+
+    if (!req_msg) {
+        return -EINVAL;
+    }
+
+    if (data_len > (DEOS_MAX_PAYLOAD_LEN - 1)) {
+        return -EMSGSIZE;
+    }
+
+    if (data_len > 0 && data == NULL) {
+        return -EINVAL;
+    }
+
+    if (deos_subscription_is_active_on_current_thread()) {
+        deos_node_id_t source = req_msg->destination;
+        if (source == DEOS_NODE_GLOBAL_BROADCAST || source == DEOS_NODE_CAN_BROADCAST) {
+            source = config->node_id;
+        }
+        return deos_send_from_node(
+            source,
+            req_msg->source,
+            DEOS_PRIO_STATUS,
+            DEOS_CLASS_STATUS,
+            req_msg->service,
+            req_msg->command,
+            data,
+            data_len
+        );
+    }
+
+    return deos_send_response(req_msg, DEOS_RESULT_SUCCESS, data, data_len);
+}

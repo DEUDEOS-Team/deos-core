@@ -23,7 +23,7 @@ int deos_send_ping(
     return deos_send(
         destination,
         DEOS_PRIO_NETWORK,
-        DEOS_CLASS_NETWORK,
+        DEOS_CLASS_REQUEST,
         DEOS_SERVICE_SYSTEM,
         DEOS_CMD_SYSTEM_PING,
         payload,
@@ -44,7 +44,7 @@ int deos_send_heartbeat_from_node(deos_node_id_t source_node, deos_state_t curre
         source_node,
         DEOS_NODE_CAN_BROADCAST,
         DEOS_PRIO_NETWORK,
-        DEOS_CLASS_NETWORK,
+        DEOS_CLASS_STATUS,
         DEOS_SERVICE_SYSTEM,
         DEOS_CMD_SYSTEM_HEARTBEAT,
         &payload,
@@ -61,6 +61,10 @@ int deos_send_heartbeat(deos_state_t current_state)
 
 void deos_handle_ping(const deos_message_t *msg)
 {
+    if (!msg) {
+        return;
+    }
+
     if (msg->destination == DEOS_NODE_GLOBAL_BROADCAST || msg->destination == DEOS_NODE_CAN_BROADCAST) {
         LOG_WRN("Broadcast PING from 0x%02X ignored", msg->source);
         return;
@@ -68,40 +72,18 @@ void deos_handle_ping(const deos_message_t *msg)
 
     if (msg->payload_len != 4) {
         LOG_WRN("Invalid PING payload length: %d", msg->payload_len);
+        deos_send_response(msg, DEOS_RESULT_INVALID_PARAMETER, NULL, 0);
         return;
     }
 
     uint32_t ping_id = deos_get_u32_le(msg->payload);
     LOG_DBG("Received PING from 0x%02X with ID 0x%08X", msg->source, ping_id);
 
-    /* Automatically generate PONG */
-    /* PONG sequence will use normal node sequence via deos_send_from_node */
-    int ret = deos_send_from_node(
-        msg->destination, /* Reply from the targeted local node */
-        msg->source,
-        DEOS_PRIO_NETWORK,
-        DEOS_CLASS_NETWORK,
-        DEOS_SERVICE_SYSTEM,
-        DEOS_CMD_SYSTEM_PONG,
-        msg->payload, /* Reflect Ping ID */
-        msg->payload_len);
-
+    /* Pattern A v2.0: reply with DEOS_CLASS_RESPONSE on DEOS_CMD_SYSTEM_PING [result, ping_id] */
+    int ret = deos_send_response(msg, DEOS_RESULT_SUCCESS, msg->payload, msg->payload_len);
     if (ret != 0) {
-        LOG_ERR("Failed to send PONG to 0x%02X: %d", msg->source, ret);
+        LOG_ERR("Failed to send PING response to 0x%02X: %d", msg->source, ret);
     }
-}
-
-void deos_handle_pong(const deos_message_t *msg)
-{
-    if (msg->payload_len != 4) {
-        LOG_WRN("Invalid PONG payload length: %d", msg->payload_len);
-        return;
-    }
-
-    uint32_t ping_id = deos_get_u32_le(msg->payload);
-    LOG_DBG("Received PONG from 0x%02X for ID 0x%08X", msg->source, ping_id);
-    
-    /* Transaction correlation is provisional and can be added here in the future. */
 }
 
 /*
@@ -170,7 +152,7 @@ int deos_send_node_info_request_from_node(deos_node_id_t source_node, deos_node_
         DEOS_PRIO_NETWORK,
         DEOS_CLASS_REQUEST,
         DEOS_SERVICE_SYSTEM,
-        DEOS_CMD_SYSTEM_GET_NODE_INFO,
+        DEOS_CMD_SYSTEM_NODE_INFO,
         NULL,
         0);
 }
@@ -183,20 +165,20 @@ int deos_send_node_info_request(deos_node_id_t destination)
     return deos_send_node_info_request_from_node(config->node_id, destination);
 }
 
-void deos_handle_get_node_info(const deos_message_t *msg)
+void deos_handle_node_info(const deos_message_t *msg)
 {
     if (!msg) {
         return;
     }
 
     if (msg->destination == DEOS_NODE_GLOBAL_BROADCAST || msg->destination == DEOS_NODE_CAN_BROADCAST) {
-        LOG_WRN("Broadcast GET_NODE_INFO from 0x%02X ignored", msg->source);
+        LOG_WRN("Broadcast NODE_INFO from 0x%02X ignored", msg->source);
         return;
     }
 
     int idx = deos_get_local_node_index(msg->destination);
     if (idx < 0) {
-        LOG_WRN("GET_NODE_INFO for non-local node 0x%02X", msg->destination);
+        LOG_WRN("NODE_INFO for non-local node 0x%02X", msg->destination);
         return;
     }
 
@@ -205,7 +187,7 @@ void deos_handle_get_node_info(const deos_message_t *msg)
 
     resp.result_code   = (uint8_t)DEOS_RESULT_SUCCESS;
     resp.node_id       = (uint8_t)msg->destination;
-    resp.proto_version = DEOS_PROTOCOL_VERSION; /* 0x12 = v1.2 */
+    resp.proto_version = DEOS_PROTOCOL_VERSION; /* 0x20 = v2.0 */
     resp.reserved      = 0x00;
 
     if (local_node_info_tbl[idx].configured) {
@@ -243,7 +225,7 @@ void deos_handle_get_node_info(const deos_message_t *msg)
         DEOS_PRIO_NETWORK,
         DEOS_CLASS_RESPONSE,
         DEOS_SERVICE_SYSTEM,
-        DEOS_CMD_SYSTEM_GET_NODE_INFO,
+        DEOS_CMD_SYSTEM_NODE_INFO,
         &resp,
         sizeof(resp));
 
@@ -306,11 +288,11 @@ static void send_net_stats_frame(deos_node_id_t source_node,
         DEOS_PRIO_STATUS,
         DEOS_CLASS_RESPONSE,
         DEOS_SERVICE_DIAGNOSTIC,
-        DEOS_CMD_DIAG_GET_NET_STATS,
+        DEOS_CMD_DIAG_NET_STATS,
         payload,
         sizeof(payload));
     if (ret != 0) {
-        LOG_WRN("Failed to send GET_NET_STATS response (trp=0x%02X) to 0x%02X: %d",
+        LOG_WRN("Failed to send NET_STATS response (trp=0x%02X) to 0x%02X: %d",
                 transport_id, destination, ret);
     }
 }
