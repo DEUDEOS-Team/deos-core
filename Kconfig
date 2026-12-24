@@ -48,4 +48,37 @@ config DEOS_RX_THREAD_PRIORITY
     help
       Zephyr thread priority for the DEOS RX thread.
 
+config DEOS_OTA
+    bool "Enable DEOS Core OTA Bootloader service (DEOS_SERVICE_OTA 0x0B)"
+    default n
+    depends on BOOTLOADER_MCUBOOT && IMG_MANAGER && IMG_ENABLE_IMAGE_CHECK && STREAM_FLASH && REBOOT
+    select CRC
+    help
+      Enables the built-in DEOS_SERVICE_OTA (0x0B) firmware update handler
+      backed by Zephyr MCUboot and flash_img on a dedicated low-priority workqueue.
+      OTA sessions have NO inactivity timeout so manual step-by-step updates work safely.
+
+config DEOS_OTA_WORKQ_STACK_SIZE
+    int "OTA Worker Queue Stack Size"
+    default 2048
+    depends on DEOS_OTA
+    help
+      Stack size of the dedicated background workqueue handling slot1 flash erase,
+      write, SHA-256 read-back verification, and MCUboot upgrade scheduling.
+
+config DEOS_OTA_WORKQ_PRIORITY
+    int "OTA Worker Queue Thread Priority"
+    default 10
+    depends on DEOS_OTA
+    help
+      Preemptive thread priority for the OTA flash worker (lower than CAN RX and IWDG).
+
+config DEOS_OTA_AUTO_CONFIRM_MS
+    int "Optional auto-confirm delay in STANDBY [ms] (0 = manual OTA_CONFIRM only)"
+    default 0
+    depends on DEOS_OTA
+    help
+      When 0 (default), newly booted test images are confirmed ONLY via explicit
+      DEOS_CMD_OTA_CONFIRM. Set positive ms to auto-confirm after stable uptime in STANDBY.
+
 endmenu

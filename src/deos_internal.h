@@ -80,6 +80,7 @@ bool deos_subscription_is_active_on_current_thread(void);
  */
 void deos_handle_ping(const deos_message_t *msg);
 void deos_handle_node_info(const deos_message_t *msg);
+int  deos_network_get_node_info(deos_node_id_t node_id, struct deos_node_info_payload *out);
 int deos_net_stats_init(void);
 void deos_net_stats_handle_get(const deos_message_t *msg);
 
@@ -110,6 +111,12 @@ int deos_state_init(void);
 void deos_state_handle_get_state(const deos_message_t *msg);
 int deos_state_handle_set_state(const deos_message_t *msg);
 void deos_state_on_critical_fault(deos_node_id_t local_node, uint16_t fault_id);
+
+/*
+ * OTA Bootloader Engine (deos_ota.c)
+ */
+int deos_ota_init(void);
+int deos_ota_handle_message(const deos_message_t *msg);
 
 /*
  * Core Internal Access

@@ -1,6 +1,7 @@
 #include <deos/deos_state.h>
 #include <deos/deos_cal.h>
 #include <deos/deos_dtc.h>
+#include <deos/deos_ota.h>
 #include "deos_internal.h"
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
@@ -401,6 +402,18 @@ static int apply_state_transition(deos_node_id_t local_node,
                 deos_state_name(new_state), deos_node_name(requester));
         k_mutex_unlock(&transition_lock);
         return -EACCES;
+    }
+
+    /* Block arming or calibrating while a firmware OTA session is active */
+    if (deos_ota_is_active() &&
+        (new_state == DEOS_STATE_READY ||
+         new_state == DEOS_STATE_ACTIVE ||
+         new_state == DEOS_STATE_CALIBRATING)) {
+        LOG_WRN("State %s -> %s blocked on %s: OTA update session active",
+                deos_state_name(cur_state), deos_state_name(new_state),
+                deos_node_name(local_node));
+        k_mutex_unlock(&transition_lock);
+        return -EBUSY;
     }
 
     /* Block leaving SAFE while local physical E-STOP is still held active */

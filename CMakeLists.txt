@@ -17,6 +17,7 @@ add_library(deos_core STATIC
     src/deos_cal.c
     src/deos_storage.c
     src/deos_state.c
+    src/deos_ota.c
     ${DEOS_PROTOCOL_DIR}/src/deos_codec.c
     ${DEOS_PROTOCOL_DIR}/src/deos_frame.c
     ${DEOS_PROTOCOL_DIR}/src/deos_registry.c

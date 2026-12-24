@@ -337,6 +337,11 @@ int deos_dispatch_local(const deos_message_t *msg)
         }
     }
 
+    /* Built-in OTA / Bootloader Service Behaviour (v2.0 Pattern A, Unicast-only) */
+    if (msg->service == DEOS_SERVICE_OTA) {
+        return deos_ota_handle_message(msg);
+    }
+
     /* Broadcast REQUESTs are silently ignored per DEOS v2.0 zero-exception rule */
     if (is_broadcast && msg->message_class == DEOS_CLASS_REQUEST) {
         LOG_DBG("Ignoring broadcast REQUEST for Svc: 0x%X, Cmd: 0x%X",

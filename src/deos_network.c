@@ -101,6 +101,31 @@ struct deos_local_node_info {
 
 static struct deos_local_node_info local_node_info_tbl[DEOS_MAX_LOCAL_NODES];
 
+int deos_network_get_node_info(deos_node_id_t node_id, struct deos_node_info_payload *out)
+{
+    if (!out) {
+        return -EINVAL;
+    }
+
+    int idx = deos_get_local_node_index(node_id);
+    if (idx < 0) {
+        return -ENOENT;
+    }
+
+    memset(out, 0, sizeof(*out));
+    out->node_id       = (uint8_t)node_id;
+    out->proto_version = DEOS_PROTOCOL_VERSION;
+    if (local_node_info_tbl[idx].configured) {
+        out->hw_type            = local_node_info_tbl[idx].hw_type;
+        out->fw_version_major   = local_node_info_tbl[idx].fw_version_major;
+        out->fw_version_minor   = local_node_info_tbl[idx].fw_version_minor;
+        out->fw_version_patch   = local_node_info_tbl[idx].fw_version_patch;
+        out->git_hash           = local_node_info_tbl[idx].git_hash;
+        out->supported_services = local_node_info_tbl[idx].supported_services;
+    }
+    return 0;
+}
+
 int deos_set_node_info_for_node(deos_node_id_t node_id, uint8_t hw_type,
                                 uint8_t fw_maj, uint8_t fw_min, uint8_t fw_patch,
                                 uint32_t git_hash, uint32_t supported_services)
