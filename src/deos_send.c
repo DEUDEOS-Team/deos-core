@@ -1,5 +1,5 @@
 #include <deos/deos.h>
-#include <deos/deos_fault.h>
+#include <deos/deos_dtc.h>
 #include "deos_internal.h"
 #include <zephyr/logging/log.h>
 #include <errno.h>

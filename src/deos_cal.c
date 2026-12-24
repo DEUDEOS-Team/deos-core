@@ -1,5 +1,5 @@
 #include <deos/deos_cal.h>
-#include <deos/deos_fault.h>
+#include <deos/deos_dtc.h>
 #include <deos/deos_state.h>
 #include "deos_internal.h"
 #include <zephyr/kernel.h>
@@ -31,7 +31,7 @@ struct deos_cal_node_ctx {
     uint8_t  active_flags;
     uint8_t  progress_pct;
     uint8_t  step_id;
-    uint16_t last_fault_id;
+    uint16_t last_dtc_id;
     uint16_t valid_mask;
     int      active_slot_idx;
     int64_t  deadline_ms;
@@ -49,7 +49,7 @@ static void encode_status_locked(const struct deos_cal_node_ctx *nc,
     out->active_routine = nc->active_routine;
     out->progress_pct   = nc->progress_pct;
     out->step_id        = nc->step_id;
-    deos_put_u16_le((uint8_t *)&out->last_fault_id, nc->last_fault_id);
+    deos_put_u16_le((uint8_t *)&out->last_dtc_id, nc->last_dtc_id);
     deos_put_u16_le((uint8_t *)&out->valid_mask, nc->valid_mask);
 }
 
@@ -131,8 +131,8 @@ static deos_result_t handle_cal_start(const deos_message_t *msg,
         if (cur_state != DEOS_STATE_CALIBRATING) {
             LOG_WRN("CAL_START rejected on %s: node not in CALIBRATING state (cur=%s)",
                     deos_node_name(local_node), deos_state_name(cur_state));
-            deos_fault_raise_for_node(local_node, DEOS_FAULT_CAL_PRECONDITION_FAILED,
-                                      DEOS_FAULT_SEVERITY_WARNING);
+            deos_dtc_raise_for_node(local_node, DEOS_DTC_CAL_PRECONDITION_FAILED,
+                                      DEOS_DTC_SEVERITY_WARNING);
             return DEOS_RESULT_NOT_ALLOWED;
         }
     }
@@ -142,7 +142,7 @@ static deos_result_t handle_cal_start(const deos_message_t *msg,
 
     if (start_res == DEOS_CAL_STEP_FAILED || start_res < 0) {
         if (fault_id == 0) {
-            fault_id = DEOS_FAULT_CAL_PRECONDITION_FAILED;
+            fault_id = DEOS_DTC_CAL_PRECONDITION_FAILED;
         }
         k_mutex_lock(&cal_lock, K_FOREVER);
         nc->cal_state      = DEOS_CAL_STATE_FAILED;
@@ -150,11 +150,11 @@ static deos_result_t handle_cal_start(const deos_message_t *msg,
         nc->active_flags   = req.flags;
         nc->progress_pct   = 0;
         nc->step_id        = 0;
-        nc->last_fault_id  = fault_id;
+        nc->last_dtc_id  = fault_id;
         nc->active_slot_idx = -1;
         k_mutex_unlock(&cal_lock);
 
-        deos_fault_raise_for_node(local_node, fault_id, DEOS_FAULT_SEVERITY_WARNING);
+        deos_dtc_raise_for_node(local_node, fault_id, DEOS_DTC_SEVERITY_WARNING);
         deos_subscription_notify_change_for_node(local_node, DEOS_SERVICE_CALIBRATION,
                                                  DEOS_CMD_CAL_STATUS);
         return DEOS_RESULT_NOT_ALLOWED;
@@ -171,7 +171,7 @@ static deos_result_t handle_cal_start(const deos_message_t *msg,
                 final_state = DEOS_CAL_STATE_SAVED;
             } else {
                 final_state = DEOS_CAL_STATE_FAILED;
-                save_fault = DEOS_FAULT_CAL_STORAGE_ERROR;
+                save_fault = DEOS_DTC_CAL_STORAGE_ERROR;
             }
         }
 
@@ -181,7 +181,7 @@ static deos_result_t handle_cal_start(const deos_message_t *msg,
         nc->active_flags    = req.flags;
         nc->progress_pct    = (final_state == DEOS_CAL_STATE_FAILED) ? 0 : 100;
         nc->step_id         = 0;
-        nc->last_fault_id   = save_fault;
+        nc->last_dtc_id   = save_fault;
         nc->active_slot_idx = slot_idx;
         if (final_state == DEOS_CAL_STATE_SAVED) {
             nc->valid_mask |= ops.valid_bit;
@@ -189,7 +189,7 @@ static deos_result_t handle_cal_start(const deos_message_t *msg,
         k_mutex_unlock(&cal_lock);
 
         if (save_fault != 0) {
-            deos_fault_raise_for_node(local_node, save_fault, DEOS_FAULT_SEVERITY_ERROR);
+            deos_dtc_raise_for_node(local_node, save_fault, DEOS_DTC_SEVERITY_ERROR);
         }
         deos_subscription_notify_change_for_node(local_node, DEOS_SERVICE_CALIBRATION,
                                                  DEOS_CMD_CAL_STATUS);
@@ -208,7 +208,7 @@ static deos_result_t handle_cal_start(const deos_message_t *msg,
     nc->active_flags    = req.flags;
     nc->progress_pct    = 0;
     nc->step_id         = 0;
-    nc->last_fault_id   = 0;
+    nc->last_dtc_id   = 0;
     nc->active_slot_idx = slot_idx;
     nc->deadline_ms     = deadline;
     atomic_inc(&active_cal_count);
@@ -313,11 +313,11 @@ static deos_result_t handle_cal_save_result(const deos_message_t *msg,
     if (ret != 0) {
         k_mutex_lock(&cal_lock, K_FOREVER);
         nc->cal_state     = DEOS_CAL_STATE_FAILED;
-        nc->last_fault_id = DEOS_FAULT_CAL_STORAGE_ERROR;
+        nc->last_dtc_id = DEOS_DTC_CAL_STORAGE_ERROR;
         k_mutex_unlock(&cal_lock);
 
-        deos_fault_raise_for_node(local_node, DEOS_FAULT_CAL_STORAGE_ERROR,
-                                  DEOS_FAULT_SEVERITY_ERROR);
+        deos_dtc_raise_for_node(local_node, DEOS_DTC_CAL_STORAGE_ERROR,
+                                  DEOS_DTC_SEVERITY_ERROR);
         deos_subscription_notify_change_for_node(local_node, DEOS_SERVICE_CALIBRATION,
                                                  DEOS_CMD_CAL_STATUS);
         return DEOS_RESULT_INTERNAL_ERROR;
@@ -325,7 +325,7 @@ static deos_result_t handle_cal_save_result(const deos_message_t *msg,
 
     k_mutex_lock(&cal_lock, K_FOREVER);
     nc->cal_state     = DEOS_CAL_STATE_SAVED;
-    nc->last_fault_id = 0;
+    nc->last_dtc_id = 0;
     nc->valid_mask   |= ops.valid_bit;
     k_mutex_unlock(&cal_lock);
 
@@ -407,8 +407,8 @@ static deos_result_t handle_cal_clear_result(const deos_message_t *msg,
     k_mutex_unlock(&cal_lock);
 
     if (err != 0) {
-        deos_fault_raise_for_node(local_node, DEOS_FAULT_CAL_STORAGE_ERROR,
-                                  DEOS_FAULT_SEVERITY_ERROR);
+        deos_dtc_raise_for_node(local_node, DEOS_DTC_CAL_STORAGE_ERROR,
+                                  DEOS_DTC_SEVERITY_ERROR);
         return DEOS_RESULT_INTERNAL_ERROR;
     }
 
@@ -637,7 +637,7 @@ void deos_cal_tick(void)
             if (now_ms >= nc->deadline_ms) {
                 timed_out = true;
                 nc->cal_state       = DEOS_CAL_STATE_FAILED;
-                nc->last_fault_id   = DEOS_FAULT_CAL_TIMEOUT;
+                nc->last_dtc_id   = DEOS_DTC_CAL_TIMEOUT;
                 nc->active_slot_idx = -1;
                 atomic_dec(&active_cal_count);
             }
@@ -654,8 +654,8 @@ void deos_cal_tick(void)
             }
             LOG_ERR("Calibration %s timed out on %s",
                     deos_cal_routine_name(ops.routine_id), deos_node_name(local_node));
-            deos_fault_raise_for_node(local_node, DEOS_FAULT_CAL_TIMEOUT,
-                                      DEOS_FAULT_SEVERITY_ERROR);
+            deos_dtc_raise_for_node(local_node, DEOS_DTC_CAL_TIMEOUT,
+                                      DEOS_DTC_SEVERITY_ERROR);
             deos_subscription_notify_change_for_node(local_node, DEOS_SERVICE_CALIBRATION,
                                                      DEOS_CMD_CAL_STATUS);
             continue;
@@ -697,7 +697,7 @@ void deos_cal_tick(void)
                     final_state = DEOS_CAL_STATE_SAVED;
                 } else {
                     final_state = DEOS_CAL_STATE_FAILED;
-                    save_fault  = DEOS_FAULT_CAL_STORAGE_ERROR;
+                    save_fault  = DEOS_DTC_CAL_STORAGE_ERROR;
                 }
             }
 
@@ -706,7 +706,7 @@ void deos_cal_tick(void)
                 nc->cal_state     = final_state;
                 nc->progress_pct  = (final_state == DEOS_CAL_STATE_FAILED) ? progress : 100;
                 nc->step_id       = step_id;
-                nc->last_fault_id = save_fault;
+                nc->last_dtc_id = save_fault;
                 if (final_state == DEOS_CAL_STATE_SAVED) {
                     nc->valid_mask |= ops.valid_bit;
                 }
@@ -715,7 +715,7 @@ void deos_cal_tick(void)
             k_mutex_unlock(&cal_lock);
 
             if (save_fault != 0) {
-                deos_fault_raise_for_node(local_node, save_fault, DEOS_FAULT_SEVERITY_ERROR);
+                deos_dtc_raise_for_node(local_node, save_fault, DEOS_DTC_SEVERITY_ERROR);
             }
             LOG_INF("Calibration %s finished on %s -> %s",
                     deos_cal_routine_name(ops.routine_id), deos_node_name(local_node),
@@ -724,12 +724,12 @@ void deos_cal_tick(void)
                                                      DEOS_CMD_CAL_STATUS);
         } else {
             if (fault_id == 0) {
-                fault_id = DEOS_FAULT_INTERNAL_SOFTWARE_ERROR;
+                fault_id = DEOS_DTC_INTERNAL_SOFTWARE_ERROR;
             }
             k_mutex_lock(&cal_lock, K_FOREVER);
             if (is_state_active(nc->cal_state)) {
                 nc->cal_state       = DEOS_CAL_STATE_FAILED;
-                nc->last_fault_id   = fault_id;
+                nc->last_dtc_id   = fault_id;
                 nc->active_slot_idx = -1;
                 atomic_dec(&active_cal_count);
             }
@@ -737,8 +737,8 @@ void deos_cal_tick(void)
 
             LOG_ERR("Calibration %s failed on %s (fault 0x%04X: %s)",
                     deos_cal_routine_name(ops.routine_id), deos_node_name(local_node),
-                    fault_id, deos_fault_name(fault_id));
-            deos_fault_raise_for_node(local_node, fault_id, DEOS_FAULT_SEVERITY_ERROR);
+                    fault_id, deos_dtc_name(fault_id));
+            deos_dtc_raise_for_node(local_node, fault_id, DEOS_DTC_SEVERITY_ERROR);
             deos_subscription_notify_change_for_node(local_node, DEOS_SERVICE_CALIBRATION,
                                                      DEOS_CMD_CAL_STATUS);
         }

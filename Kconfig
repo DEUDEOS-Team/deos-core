@@ -6,11 +6,11 @@ config DEOS_MAX_LOCAL_NODES
     help
       Maximum number of hosted local logical nodes allowed on this MCU.
 
-config DEOS_MAX_FAULT_RECORDS
-    int "Maximum number of active fault records per node"
+config DEOS_MAX_DTC_RECORDS
+    int "Maximum number of active DTC records per node"
     default 32
     help
-      Maximum capacity of the fault table for each logical node.
+      Maximum capacity of the DTC table for each logical node.
 
 config DEOS_MAX_HANDLERS
     int "Maximum number of message handlers"

@@ -15,10 +15,10 @@ extern "C" {
 #define DEOS_MAX_LOCAL_NODES 4
 #endif
 
-#ifdef CONFIG_DEOS_MAX_FAULT_RECORDS
-#define DEOS_MAX_FAULT_RECORDS CONFIG_DEOS_MAX_FAULT_RECORDS
+#ifdef CONFIG_DEOS_MAX_DTC_RECORDS
+#define DEOS_MAX_DTC_RECORDS CONFIG_DEOS_MAX_DTC_RECORDS
 #else
-#define DEOS_MAX_FAULT_RECORDS 32
+#define DEOS_MAX_DTC_RECORDS 32
 #endif
 
 #ifdef CONFIG_DEOS_MAX_SUBSCRIPTIONS
@@ -91,11 +91,12 @@ void deos_route_message(const deos_message_t *msg, deos_transport_t incoming_tra
 deos_transport_tx_fn_t deos_router_get_transport(deos_transport_t transport);
 
 /*
- * Fault Management (deos_fault.c)
+ * DTC Management (deos_dtc.c)
  */
-int deos_fault_init(void);
-void deos_fault_handle_get_faults(const deos_message_t *msg);
-void deos_fault_handle_clear_faults(const deos_message_t *msg);
+int  deos_dtc_init(void);
+void deos_dtc_on_started(void);
+void deos_dtc_handle_get_dtcs(const deos_message_t *msg);
+void deos_dtc_handle_clear_dtcs(const deos_message_t *msg);
 
 /*
  * Calibration Engine (deos_cal.c)

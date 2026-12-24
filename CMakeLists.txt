@@ -12,7 +12,7 @@ add_library(deos_core STATIC
     src/deos_dispatch.c
     src/deos_network.c
     src/deos_router.c
-    src/deos_fault.c
+    src/deos_dtc.c
     src/deos_subscription.c
     src/deos_cal.c
     src/deos_storage.c

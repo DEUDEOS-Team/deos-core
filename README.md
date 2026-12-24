@@ -88,7 +88,7 @@ Farklı iletim ortamları (LoRa, Ethernet, Ring Buffer vb.) arasında ham byte a
 * **Deşifre Fonksiyonu:** `int deos_frame_decode(const uint8_t *buf, size_t frame_len, deos_message_t *msg);`  
   * Ham bayt akışından başlığı ve veriyi doğrular, `deos_message_t` yapısına geri açar.
 * **Sisteme Besleme:** `deos_feed_frame(buf, len, transport);`  
-  * Transport sürücüsü hattan aldığı bu bayt dizisini doğrudan bu fonksiyona verir. Çekirdek protokol paketi deşifre eder, bozuksa `DEOS_FAULT_FRAME_DECODE_FAILED` üretir, sağlamsa yönlendiriciye iletir.
+  * Transport sürücüsü hattan aldığı bu bayt dizisini doğrudan bu fonksiyona verir. Çekirdek protokol paketi deşifre eder, bozuksa `DEOS_DTC_FRAME_DECODE_FAILED` üretir, sağlamsa yönlendiriciye iletir.
 
 ---
 
@@ -415,21 +415,21 @@ deos_subscription_notify_change(DEOS_SERVICE_BRAKE, DEOS_CMD_BRAKE_GET_STATUS);
 
 ## ⚠️ Düğüm Bazlı Hata Yönetimi (Fault Management)
 
-Uygulamanızda kritik bir donanım veya mantık hatası oluştuğunda `deos_fault.h` API'si kullanılır:
+Uygulamanızda kritik bir donanım veya mantık hatası oluştuğunda `deos_dtc.h` API'si kullanılır:
 
 ```c
-#include <deos/deos_fault.h>
+#include <deos/deos_dtc.h>
 
 // Bir ariza olustugunda:
 if (sensor_read_failed) {
-    deos_fault_raise(DEOS_FAULT_CAN_BUS_OFF, DEOS_FAULT_SEVERITY_ERROR);
+    deos_dtc_raise(DEOS_DTC_CAN_BUS_OFF, DEOS_DTC_SEVERITY_ERROR);
 }
 
 // Belirli bir yerel dugum adina hata bildirmek icin:
-deos_fault_raise_for_node(
+deos_dtc_raise_for_node(
     DEOS_NODE_TRACTION_LEFT, 
-    DEOS_FAULT_ROUTER_UNMAPPED_ROUTE, 
-    DEOS_FAULT_SEVERITY_WARNING
+    DEOS_DTC_ROUTER_UNMAPPED_ROUTE,
+    DEOS_DTC_SEVERITY_WARNING
 );
 ```
 

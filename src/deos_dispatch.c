@@ -1,5 +1,5 @@
 #include <deos/deos.h>
-#include <deos/deos_fault.h>
+#include <deos/deos_dtc.h>
 #include "deos_internal.h"
 #include <zephyr/logging/log.h>
 #include <errno.h>
@@ -218,7 +218,7 @@ deos_message_handler_t deos_dispatch_find_handler(
  * Bu fonksiyon sirasiyla su asamalarla calisir:
  * 1. Cekirdek Ag Komutlari: PING veya PONG gibi DEOS altyapi mesajlari otomatik yanitlanir.
  * 2. Cekirdek Abonelik Komutlari: SUBSCRIBE / UNSUBSCRIBE telemetri istekleri islenir.
- * 3. Tani (Diagnostic) Komutlari: Hata listesi sorgulama (GET_FAULTS) veya temizleme (CLEAR_FAULTS) yapilir.
+ * 3. Tani (Diagnostic) Komutlari: DTC sorgulama (DTC) veya temizleme (CLEAR_DTCS) yapilir.
  * 4. Uygulama Isleyicileri: Yukaridaki genel sistem mesajlari degilse, tablodaki uygulama
  *    callback'leri taranir. Eger mesaj Unicast ise ilk eslesmede cikar; Broadcast ise
  *    ayni islemci icindeki o yayini dinleyen tum yerel dugumlerin fonksiyonlarini cagirir.
@@ -325,11 +325,11 @@ int deos_dispatch_local(const deos_message_t *msg)
 
     /* Built-in DIAGNOSTIC Service Behaviour (v2.0 Pattern A) */
     if (msg->service == DEOS_SERVICE_DIAGNOSTIC) {
-        if (msg->message_class == DEOS_CLASS_REQUEST && msg->command == DEOS_CMD_DIAG_FAULTS) {
-            deos_fault_handle_get_faults(msg);
+        if (msg->message_class == DEOS_CLASS_REQUEST && msg->command == DEOS_CMD_DIAG_DTC) {
+            deos_dtc_handle_get_dtcs(msg);
             return 0;
-        } else if (msg->message_class == DEOS_CLASS_COMMAND && msg->command == DEOS_CMD_DIAG_CLEAR_FAULTS) {
-            deos_fault_handle_clear_faults(msg);
+        } else if (msg->message_class == DEOS_CLASS_COMMAND && msg->command == DEOS_CMD_DIAG_CLEAR_DTCS) {
+            deos_dtc_handle_clear_dtcs(msg);
             return 0;
         } else if (msg->message_class == DEOS_CLASS_REQUEST && msg->command == DEOS_CMD_DIAG_NET_STATS) {
             deos_net_stats_handle_get(msg);
@@ -468,7 +468,7 @@ void deos_feed_message(const deos_message_t *msg, deos_transport_t transport)
  * bu fonksiyonu cagirirlar.
  * Fonksiyon sirasiyla:
  * 1. Ham çerçeveyi (başlık, sürüm ve uzunluk) doğrular ve çözer (`deos_frame_decode`).
- * 2. Eger paket bozuksa hata uretir (`DEOS_FAULT_FRAME_DECODE_FAILED`).
+ * 2. Eger paket bozuksa DTC uretir (`DEOS_DTC_FRAME_DECODE_FAILED`).
  * 3. Paket saglamsa `deos_dispatch()` cagirarak yonlendirme/dagitim zincirini baslatir.
  * 
  * @param frame_data Ham byte dizisi.
@@ -488,7 +488,7 @@ int deos_feed_frame(const uint8_t *frame_data, size_t frame_len, deos_transport_
     if (ret != 0) {
         LOG_WRN("DEOS RX Error: Corrupt frame (%d) via %s", ret, deos_transport_name(transport));
         deos_net_stats_record_crc_error(transport);
-        deos_fault_raise(DEOS_FAULT_FRAME_DECODE_FAILED, DEOS_FAULT_SEVERITY_WARNING);
+        deos_dtc_raise(DEOS_DTC_FRAME_DECODE_FAILED, DEOS_DTC_SEVERITY_WARNING);
         return ret;
     }
 

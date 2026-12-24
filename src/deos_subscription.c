@@ -1,5 +1,5 @@
 #include <deos/deos.h>
-#include <deos/deos_fault.h>
+#include <deos/deos_dtc.h>
 #include "deos_internal.h"
 #include <zephyr/logging/log.h>
 #include <zephyr/kernel.h>
@@ -243,9 +243,9 @@ static int deliver_subscription_entry(const struct deos_subscription_entry *entr
                 if (!only_if_changed) {
                     LOG_DBG("Subscription telemetry provider returned 0x%02X for Svc: 0x%02X Cmd: 0x%02X",
                             res, entry->service, entry->command);
-                    deos_fault_raise_for_node(entry->local_node,
-                                              DEOS_FAULT_SUB_DISPATCH_FAILED,
-                                              DEOS_FAULT_SEVERITY_WARNING);
+                    deos_dtc_raise_for_node(entry->local_node,
+                                            DEOS_DTC_SUB_DISPATCH_FAILED,
+                                            DEOS_DTC_SEVERITY_WARNING);
                 }
                 return -EIO;
             }
@@ -284,9 +284,9 @@ static int deliver_subscription_entry(const struct deos_subscription_entry *entr
             if (ret != 0) {
                 LOG_DBG("Subscription raw handler returned %d for Svc: 0x%02X Cmd: 0x%02X",
                         ret, entry->service, entry->command);
-                deos_fault_raise_for_node(entry->local_node,
-                                          DEOS_FAULT_SUB_DISPATCH_FAILED,
-                                          DEOS_FAULT_SEVERITY_WARNING);
+                deos_dtc_raise_for_node(entry->local_node,
+                                        DEOS_DTC_SUB_DISPATCH_FAILED,
+                                        DEOS_DTC_SEVERITY_WARNING);
                 return ret;
             }
             *out_sent = true;
@@ -328,9 +328,9 @@ static int deliver_subscription_entry(const struct deos_subscription_entry *entr
 
     LOG_WRN("Registered subscription has no matching handler on node 0x%02X (Svc: 0x%02X Cmd: 0x%02X)",
             entry->local_node, entry->service, entry->command);
-    deos_fault_raise_for_node(entry->local_node,
-                              DEOS_FAULT_SUB_HANDLER_NOT_FOUND,
-                              DEOS_FAULT_SEVERITY_ERROR);
+    deos_dtc_raise_for_node(entry->local_node,
+                            DEOS_DTC_SUB_HANDLER_NOT_FOUND,
+                            DEOS_DTC_SEVERITY_ERROR);
     return -ENOENT;
 }
 
@@ -340,13 +340,13 @@ void deos_subscription_handle_subscribe(const deos_message_t *msg)
 
     if (msg->destination == DEOS_NODE_GLOBAL_BROADCAST || msg->destination == DEOS_NODE_CAN_BROADCAST) {
         LOG_WRN("Broadcast subscribe from 0x%02X rejected", msg->source);
-        deos_fault_raise(DEOS_FAULT_SUB_BROADCAST_REJECTED, DEOS_FAULT_SEVERITY_WARNING);
+        deos_dtc_raise(DEOS_DTC_SUB_BROADCAST_REJECTED, DEOS_DTC_SEVERITY_WARNING);
         return;
     }
 
     if (msg->payload_len < sizeof(struct deos_subscribe_req_payload)) {
         LOG_ERR("Invalid SUBSCRIBE payload length: %d", msg->payload_len);
-        deos_fault_raise_for_node(msg->destination, DEOS_FAULT_SUB_MALFORMED_PAYLOAD, DEOS_FAULT_SEVERITY_WARNING);
+        deos_dtc_raise_for_node(msg->destination, DEOS_DTC_SUB_MALFORMED_PAYLOAD, DEOS_DTC_SEVERITY_WARNING);
         deos_send_response(msg, DEOS_RESULT_INVALID_PARAMETER, NULL, 0);
         return;
     }
@@ -387,7 +387,7 @@ void deos_subscription_handle_subscribe(const deos_message_t *msg)
     if (!entry && !is_builtin_subscribable((deos_service_id_t)req->target_service, req->target_command)) {
         LOG_WRN("Subscription rejected: Node 0x%02X has no handler for Svc: 0x%02X, Cmd: 0x%02X",
                 local_node, req->target_service, req->target_command);
-        deos_fault_raise_for_node(local_node, DEOS_FAULT_SUB_HANDLER_NOT_FOUND, DEOS_FAULT_SEVERITY_WARNING);
+        deos_dtc_raise_for_node(local_node, DEOS_DTC_SUB_HANDLER_NOT_FOUND, DEOS_DTC_SEVERITY_WARNING);
         send_subscribe_response(msg, DEOS_RESULT_UNSUPPORTED,
                                 req->target_service, req->target_command, 0);
         return;
@@ -421,7 +421,7 @@ void deos_subscription_handle_subscribe(const deos_message_t *msg)
     if (target_slot == -1) {
         k_mutex_unlock(&sub_lock);
         LOG_WRN("Subscription table full on node 0x%02X", local_node);
-        deos_fault_raise_for_node(local_node, DEOS_FAULT_SUB_TABLE_FULL, DEOS_FAULT_SEVERITY_WARNING);
+        deos_dtc_raise_for_node(local_node, DEOS_DTC_SUB_TABLE_FULL, DEOS_DTC_SEVERITY_WARNING);
         send_subscribe_response(msg, DEOS_RESULT_BUSY,
                                 req->target_service, req->target_command, 0);
         return;
@@ -456,13 +456,13 @@ void deos_subscription_handle_unsubscribe(const deos_message_t *msg)
 
     if (msg->destination == DEOS_NODE_GLOBAL_BROADCAST || msg->destination == DEOS_NODE_CAN_BROADCAST) {
         LOG_WRN("Broadcast unsubscribe from 0x%02X rejected", msg->source);
-        deos_fault_raise(DEOS_FAULT_SUB_BROADCAST_REJECTED, DEOS_FAULT_SEVERITY_WARNING);
+        deos_dtc_raise(DEOS_DTC_SUB_BROADCAST_REJECTED, DEOS_DTC_SEVERITY_WARNING);
         return;
     }
 
     if (msg->payload_len < sizeof(struct deos_unsubscribe_req_payload)) {
         LOG_ERR("Invalid UNSUBSCRIBE payload length: %d", msg->payload_len);
-        deos_fault_raise_for_node(msg->destination, DEOS_FAULT_SUB_MALFORMED_PAYLOAD, DEOS_FAULT_SEVERITY_WARNING);
+        deos_dtc_raise_for_node(msg->destination, DEOS_DTC_SUB_MALFORMED_PAYLOAD, DEOS_DTC_SEVERITY_WARNING);
         deos_send_response(msg, DEOS_RESULT_INVALID_PARAMETER, NULL, 0);
         return;
     }
@@ -560,7 +560,7 @@ int deos_subscribe_from_node(deos_node_id_t source_node, deos_node_id_t destinat
 
     if (destination == DEOS_NODE_GLOBAL_BROADCAST || destination == DEOS_NODE_CAN_BROADCAST) {
         LOG_ERR("Broadcast subscribe rejected");
-        deos_fault_raise_for_node(source_node, DEOS_FAULT_SUB_BROADCAST_REJECTED, DEOS_FAULT_SEVERITY_WARNING);
+        deos_dtc_raise_for_node(source_node, DEOS_DTC_SUB_BROADCAST_REJECTED, DEOS_DTC_SEVERITY_WARNING);
         return -EINVAL;
     }
 
@@ -601,7 +601,7 @@ int deos_unsubscribe_from_node(deos_node_id_t source_node, deos_node_id_t destin
 
     if (destination == DEOS_NODE_GLOBAL_BROADCAST || destination == DEOS_NODE_CAN_BROADCAST) {
         LOG_ERR("Broadcast unsubscribe rejected");
-        deos_fault_raise_for_node(source_node, DEOS_FAULT_SUB_BROADCAST_REJECTED, DEOS_FAULT_SEVERITY_WARNING);
+        deos_dtc_raise_for_node(source_node, DEOS_DTC_SUB_BROADCAST_REJECTED, DEOS_DTC_SEVERITY_WARNING);
         return -EINVAL;
     }
 

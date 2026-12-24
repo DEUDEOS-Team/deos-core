@@ -1,6 +1,6 @@
 #include "deos_internal.h"
 #include <deos/deos.h>
-#include <deos/deos_fault.h>
+#include <deos/deos_dtc.h>
 #include <deos/deos_frame.h>
 #include <deos/deos_state.h>
 #include <errno.h>
@@ -160,7 +160,7 @@ static void transmit_to_transport(deos_transport_t target,
   if (tx_rc != 0 && msg->priority == DEOS_PRIO_EMERGENCY && target != mirror_transport) {
     LOG_ERR("[ROUTER !! EMERGENCY TX FAILED] src=0x%02X dst=0x%02X trp=%s rc=%d",
             msg->source, msg->destination, deos_transport_name(target), tx_rc);
-    deos_fault_raise(DEOS_FAULT_ROUTER_EMERGENCY_TX_FAILED, DEOS_FAULT_SEVERITY_ERROR);
+    deos_dtc_raise(DEOS_DTC_ROUTER_EMERGENCY_TX_FAILED, DEOS_DTC_SEVERITY_ERROR);
   }
 }
 
@@ -297,7 +297,7 @@ void deos_route_message(const deos_message_t *msg,
             deos_node_name(msg->source), msg->source,
             deos_node_name(msg->destination), msg->destination);
     deos_net_stats_record_drop_no_route(incoming_transport);
-    deos_fault_raise(DEOS_FAULT_ROUTER_NO_POLICY, DEOS_FAULT_SEVERITY_ERROR);
+    deos_dtc_raise(DEOS_DTC_ROUTER_NO_POLICY, DEOS_DTC_SEVERITY_ERROR);
     return;
   }
 
@@ -347,7 +347,7 @@ void deos_route_message(const deos_message_t *msg,
                   deos_service_name(msg->service),
                   deos_command_name(msg->service, msg->command), msg->command,
                   deos_transport_name(active_ctx.incoming_transport));
-          deos_fault_raise(DEOS_FAULT_ROUTER_LOOPBACK_DETECTED, DEOS_FAULT_SEVERITY_WARNING);
+          deos_dtc_raise(DEOS_DTC_ROUTER_LOOPBACK_DETECTED, DEOS_DTC_SEVERITY_WARNING);
           return;
         }
       }
@@ -448,9 +448,9 @@ void deos_route_message(const deos_message_t *msg,
       mirror_if_needed(msg, incoming_transport, false);
       deos_net_stats_record_drop_no_route(incoming_transport);
       if (target_transport == DEOS_TRANSPORT_UNKNOWN || target_transport >= DEOS_TRANSPORT_COUNT) {
-          deos_fault_raise(DEOS_FAULT_ROUTER_UNMAPPED_ROUTE, DEOS_FAULT_SEVERITY_WARNING);
+          deos_dtc_raise(DEOS_DTC_ROUTER_UNMAPPED_ROUTE, DEOS_DTC_SEVERITY_WARNING);
       } else {
-          deos_fault_raise(DEOS_FAULT_ROUTER_TRP_UNAVAILABLE, DEOS_FAULT_SEVERITY_WARNING);
+          deos_dtc_raise(DEOS_DTC_ROUTER_TRP_UNAVAILABLE, DEOS_DTC_SEVERITY_WARNING);
       }
     }
   }

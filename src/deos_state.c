@@ -1,6 +1,6 @@
 #include <deos/deos_state.h>
 #include <deos/deos_cal.h>
-#include <deos/deos_fault.h>
+#include <deos/deos_dtc.h>
 #include "deos_internal.h"
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
@@ -416,7 +416,7 @@ static int apply_state_transition(deos_node_id_t local_node,
     /* Block leaving SAFE or FAULT while an active/latched CRITICAL fault exists on this node */
     if ((cur_state == DEOS_STATE_FAULT || cur_state == DEOS_STATE_SAFE) &&
         new_state == DEOS_STATE_STANDBY &&
-        deos_fault_has_active_critical_for_node(local_node)) {
+        deos_dtc_has_active_critical_for_node(local_node)) {
         LOG_WRN("%s -> STANDBY rejected on %s: active CRITICAL fault still present",
                 deos_state_name(cur_state), deos_node_name(local_node));
         k_mutex_unlock(&transition_lock);
@@ -500,9 +500,9 @@ int deos_state_trigger_estop_for_node(deos_node_id_t local_node)
     }
 
     atomic_set(&state_ctxs[idx].estop_active, 1);
-    int frc = deos_fault_raise_for_node(local_node,
-                                        DEOS_FAULT_ESTOP_TRIGGERED,
-                                        DEOS_FAULT_SEVERITY_CRITICAL);
+    int frc = deos_dtc_raise_for_node(local_node,
+                                      DEOS_DTC_ESTOP_TRIGGERED,
+                                      DEOS_DTC_SEVERITY_CRITICAL);
     if (frc != 0) {
         /*
          * Safety guarantee: a full diagnostic fault table (-ENOSPC) must NEVER
@@ -510,7 +510,7 @@ int deos_state_trigger_estop_for_node(deos_node_id_t local_node)
          */
         LOG_ERR("[%s] Fault table write failed (%d) during E-STOP; forcing SAFE directly",
                 deos_node_name(local_node), frc);
-        deos_state_on_critical_fault(local_node, DEOS_FAULT_ESTOP_TRIGGERED);
+        deos_state_on_critical_fault(local_node, DEOS_DTC_ESTOP_TRIGGERED);
     }
     return 0;
 }
@@ -532,7 +532,7 @@ int deos_state_release_estop_for_node(deos_node_id_t local_node)
     }
 
     atomic_set(&state_ctxs[idx].estop_active, 0);
-    int rc = deos_fault_set_inactive_for_node(local_node, DEOS_FAULT_ESTOP_TRIGGERED);
+    int rc = deos_dtc_set_inactive_for_node(local_node, DEOS_DTC_ESTOP_TRIGGERED);
     return (rc == -ENOENT) ? 0 : rc;
 }
 
@@ -571,7 +571,7 @@ void deos_state_on_critical_fault(deos_node_id_t local_node, uint16_t fault_id)
      * Hold transition_lock across both the transition and its emergency broadcast so
      * normal broadcasts cannot interleave after an emergency transition.
      */
-    deos_state_t target = (fault_id == DEOS_FAULT_ESTOP_TRIGGERED)
+    deos_state_t target = (fault_id == DEOS_DTC_ESTOP_TRIGGERED)
                               ? DEOS_STATE_SAFE
                               : DEOS_STATE_FAULT;
 

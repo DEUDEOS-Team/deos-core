@@ -42,7 +42,7 @@ int deos_init(const struct deos_config *config)
     local_nodes[0].in_use = true;
     atomic_set(&local_nodes[0].tx_sequence, 0);
 
-    int ret = deos_fault_init();
+    int ret = deos_dtc_init();
     if (ret != 0) {
         LOG_ERR("Failed to init fault manager");
         return ret;
@@ -107,6 +107,7 @@ int deos_start(void)
     }
 
     is_started = true;
+    deos_dtc_on_started();
     LOG_INF("DEOS Core started");
     return 0;
 }
